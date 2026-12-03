@@ -87,6 +87,10 @@ trust_claims := {
 }
 `
 
+// MaxPolicyColumns is the longest line Trustee's Rego parser accepts
+// ("line exceeds maximum column width of 1024").
+const MaxPolicyColumns = 1024
+
 // CPUPolicy is Trustee's default TDX policy with the reference values
 // replaced by the accepted releases: genuine up-to-date TDX hardware, debug
 // off, and MRTD, MRCONFIGID and RTMR0-2 equal to one accepted release.
@@ -94,7 +98,10 @@ func CPUPolicy(acc []Accepted) (string, error) {
 	if len(acc) == 0 {
 		return "", errors.New("trustee: no accepted release")
 	}
-	b, err := json.Marshal(acc)
+	// One field per line. Trustee's Rego parser (regorus) refuses a line
+	// longer than MaxPolicyColumns, and one accepted release written on a
+	// single line already takes about 550 columns.
+	b, err := json.MarshalIndent(acc, "", "\t")
 	if err != nil {
 		return "", err
 	}

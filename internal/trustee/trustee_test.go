@@ -63,11 +63,35 @@ func TestCPUPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"mr_config_id":"` + acc.MRConfigID + `"`, `input.tdx.td_attributes.debug == false`,
+	for _, want := range []string{`"mr_config_id": "` + acc.MRConfigID + `"`, `input.tdx.td_attributes.debug == false`,
 		`input.tdx.tcb_status == "UpToDate"`, `input.tdx.quote.body.rtmr_2 == a.rtmr_2`} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("policy lacks %s", want)
 		}
+	}
+}
+
+// Every rollout accepts the old and the new replica release at once; on
+// 3 Dec two releases on one line (1107 columns) made Trustee refuse the
+// policy and the brokers refuse every replica.
+func TestPolicyLineWidth(t *testing.T) {
+	many := make([]Accepted, 16)
+	for i := range many {
+		many[i] = acc
+	}
+	p, err := CPUPolicy(many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pol := range map[string]string{"cpu": p, "gpu": GPUPolicy} {
+		for i, line := range strings.Split(pol, "\n") {
+			if n := len([]rune(line)) + 7*strings.Count(line, "\t"); n > MaxPolicyColumns/2 {
+				t.Fatalf("%s policy line %d is %d columns (limit %d, kept to half): %.60s", name, i+1, n, MaxPolicyColumns, line)
+			}
+		}
+	}
+	if got := strings.Count(p, `"mr_config_id"`); got != len(many) {
+		t.Fatalf("policy lists %d releases, want %d", got, len(many))
 	}
 }
 
