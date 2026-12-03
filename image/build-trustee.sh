@@ -8,7 +8,10 @@ HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(dirname "$HERE")
 OUT=${OUT:-$HOME/vpc-release/$REL}
 REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/vpc-trustee}
 BASE=${BASE:-gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab}
-export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/bin:/usr/local/go/bin:$PATH
+# Exactly the Go that go.mod names (golang.org/dl installs it under ~/sdk).
+GOV=go$(sed -n 's/^go //p' "$REPO/go.mod")
+export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/sdk/$GOV/bin:$HOME/bin:/usr/local/go/bin:$PATH
+[ "$(go env GOVERSION)" = "$GOV" ] || { echo "need $GOV, as go.mod says (go install golang.org/dl/$GOV@latest && $GOV download)"; exit 1; }
 cd "$REPO"
 [ -z "$(git status --porcelain -- cmd internal go.mod go.sum)" ] || { echo "commit the source first"; exit 1; }
 # No known vulnerability the code can reach (Go vulnerability database).

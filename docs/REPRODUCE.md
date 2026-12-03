@@ -30,7 +30,7 @@ Results of each run: [Results](#results).
 ## What You Need
 
 - git, Python 3.12 with PyYAML, and Docker (or any tool that pulls an image by digest and copies files out of it).
-- Go 1.26.5. Run `GOTOOLCHAIN=go1.26.5 go version`: with any Go 1.21 or later installed, Go fetches that exact toolchain and checks it against Go's checksum database.
+- The Go that the release's `go.mod` names on its `go` line, such as Go 1.27.4. Releases whose `go.mod` says `go 1.26.0` were built with Go 1.26.5. With any Go 1.21 or later installed, `GOTOOLCHAIN=go1.27.4 go version` fetches that exact toolchain and checks it against Go's checksum database.
 - Kata Containers 4.4.0 tools: `kata-tools-static-4.4.0-amd64.tar.zst` from Kata's 4.4.0 release, SHA-256 `bec610d4e01eb97eb41f1f00848e44fdf0d3422a881b2b751abe867a656ee40b`. Unpack it and point `KATA_TOOLS` at its `opt/kata`. It carries `genpolicy` and `rules.rego` (SHA-256 `0dd95a1d9d194e8e2ce71ba5befb40c813475457b100c35d9f26a1dc77894d10`).
 - The release's images, which the deploy files name. They are public at `ghcr.io/vgallant-ai`.
 
@@ -61,10 +61,11 @@ Each image holds one program built from the source: `vpc-term` in a replica, `vp
 
 ```sh
 P=vpc-term                                            # or vpc-broker, vpc-trustee
-(cd ../src && GOTOOLCHAIN=go1.26.5 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /tmp/$P ./cmd/$P)
+GO=go$(sed -n 's/^go //p' ../src/go.mod); [ $GO = go1.26.0 ] && GO=go1.26.5   # see What You Need
+(cd ../src && GOTOOLCHAIN=$GO CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /tmp/$P ./cmd/$P)
 docker cp $C:/opt/vpc/bin/$P - | tar -xO > /tmp/$P.image
 cmp /tmp/$P /tmp/$P.image && echo "byte for byte"
-GOTOOLCHAIN=go1.26.5 go version -m /tmp/$P.image | head -3   # go1.26.5, and the module versions
+GOTOOLCHAIN=$GO go version -m /tmp/$P.image | head -3   # $GO, and the module versions
 ```
 
 The build flags remove everything that depends on the machine, the path or the time: `-trimpath` drops paths, `-buildvcs=false` drops the git state, and `-buildid=` drops the build ID. The modules are fixed by `go.sum`.

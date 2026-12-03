@@ -15,7 +15,10 @@ CACHE=${CACHE:-}                             # optional kernel caches harvested 
 OUT=${OUT:-$HOME/vpc-release/$REL}
 REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/vpc-replica}
 BASE=${BASE:-ubuntu:noble-20260917@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55}
-export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/bin:/usr/local/go/bin:$PATH
+# Exactly the Go that go.mod names (golang.org/dl installs it under ~/sdk).
+GOV=go$(sed -n 's/^go //p' "$REPO/go.mod")
+export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/sdk/$GOV/bin:$HOME/bin:/usr/local/go/bin:$PATH
+[ "$(go env GOVERSION)" = "$GOV" ] || { echo "need $GOV, as go.mod says (go install golang.org/dl/$GOV@latest && $GOV download)"; exit 1; }
 
 # The source must be committed: its commit goes into the image, and the Go
 # binary must rebuild byte for byte from it (docs/REPRODUCE.md).

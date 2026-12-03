@@ -12,5 +12,11 @@ GVC=${GOVULNCHECK:-govulncheck}
 if ! "$GVC" -version 2>/dev/null | grep -q "govulncheck@$V"; then
   echo "vulncheck: need govulncheck $V on PATH (go install golang.org/x/vuln/cmd/govulncheck@$V)"; exit 1
 fi
-echo "== govulncheck $* (built with $(go env GOVERSION))"
+# govulncheck loads the code with the Go it was built with, so that Go must
+# be the line the image is built with (an older one cannot read newer code).
+B=$(go version "$(command -v "$GVC")" | awk '{print $2}'); G=$(go env GOVERSION)
+if [ "${B%.*}" != "${G%.*}" ]; then
+  echo "vulncheck: govulncheck was built with $B; build it with $G"; exit 1
+fi
+echo "== govulncheck $* (built with $G)"
 "$GVC" "$@" || { echo "vulncheck: a known vulnerability is reachable: not built"; exit 3; }

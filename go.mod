@@ -1,6 +1,6 @@
 module github.com/vgallant-ai/vgain-private-compute
 
-go 1.26.0
+go 1.27.4
 
 require (
 	github.com/beevik/nts v0.3.3
