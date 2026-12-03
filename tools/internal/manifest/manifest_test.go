@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.03-6"
-	brokerRel  = "vpcb-2026.12.03-7"
-	trusteeRel = "vpct-2026.12.03-2"
+	replicaRel = "vpc-2026.12.03-7"
+	brokerRel  = "vpcb-2026.12.03-8"
+	trusteeRel = "vpct-2026.12.03-3"
 )
 
 func repoRoot(t *testing.T) string {
@@ -82,7 +82,7 @@ func TestCommittedReleases(t *testing.T) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Subject) != 2 || st.Subject[0].Name != "vpc/replica" || st.Subject[1].Digest["sha384"] != rep.TD.MRConfigID {
+	if len(st.Subject) != 2 || st.Subject[0].Name != "ghcr.io/vgallant-ai/vpc-replica" || st.Subject[1].Digest["sha384"] != rep.TD.MRConfigID {
 		t.Fatalf("subjects %+v", st.Subject)
 	}
 	// The same inputs give the same bytes (what a verifier relies on).
@@ -223,12 +223,35 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("broker rules differ from the image", func(t *testing.T) {
-		out, err := exec.Command("git", "-C", repo, "rev-list", "--max-parents=0", "HEAD").Output()
-		if err != nil {
+		if err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Run(); err != nil {
 			t.Skip("no git history")
 		}
-		first := strings.TrimSpace(strings.Split(string(out), "\n")[0])
-		wantErr(t, Options{Repo: repo, Commit: first}, readRel(t, repo, brokerRel), "differs between the image's commit")
+		// A clone with one more commit that changes the appraisal code. The
+		// working tree keeps the image's code, so only the commit the
+		// manifest names differs from the image's.
+		d := t.TempDir()
+		if out, err := exec.Command("git", "clone", "-q", "--no-hardlinks", repo, d).CombinedOutput(); err != nil {
+			t.Fatalf("clone: %v %s", err, out)
+		}
+		gitIn := func(args ...string) string {
+			t.Helper()
+			out, err := exec.Command("git", append([]string{"-C", d}, args...)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		f := filepath.Join(d, "internal", "appraise", "zz_changed.go")
+		if err := os.WriteFile(f, []byte("package appraise\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn("add", "internal/appraise/zz_changed.go")
+		gitIn("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "change the rules")
+		changed := gitIn("rev-parse", "HEAD")
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, Options{Repo: d, Commit: changed}, readRel(t, d, brokerRel), "differs between the image's commit")
 	})
 }
 
