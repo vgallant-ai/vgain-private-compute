@@ -16,7 +16,8 @@ Tests:
   attest   quote binds each replica's TLS key; MRCONFIGID = deployed policy
   sdk      OpenAI SDK chat (plain + streamed) with qwen3.8-27b, TLS ending in each enclave
   pages    New Key and Playground pages load from each enclave
-  home     a request sent to the wrong GPU is answered by its home
+  home     a request sent to the wrong GPU is answered by its home (the test sets
+           the homes, as the operator's scheduler does in production)
   keylist  a new list revokes a key; an old list is refused (post and Valkey replay);
            expired and foreign-signed lists are refused
   salt     a client cache_salt is ignored (salt is per key)
@@ -140,6 +141,36 @@ def push(args, lst):
         raise RuntimeError(p.stderr)
 
 
+def valkey(addr, *cmd):
+    """One Valkey command over plain RESP, authenticated with VPC_VALKEY_PASSWORD."""
+    import socket
+    host, port = addr.rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=10) as s:
+        f = s.makefile("rb")
+
+        def send(*a):
+            parts = [str(v).encode() for v in a]
+            s.sendall(b"*%d\r\n" % len(parts) + b"".join(b"$%d\r\n%s\r\n" % (len(x), x) for x in parts))
+            line = f.readline()
+            if line[:1] == b"-":
+                raise RuntimeError(line[1:].strip().decode())
+            if line[:1] == b"$":
+                n = int(line[1:])
+                return None if n < 0 else f.read(n + 2)[:-2]
+            return line[1:].strip()
+
+        send("AUTH", os.environ["VPC_VALKEY_PASSWORD"])
+        return send(*cmd)
+
+
+HOMES = []  # (valkey address, subscription) set by this run, removed by finish()
+
+
+def set_home(args, sub, slot):
+    valkey(args.valkey, "HSET", "vpc:home", sub, slot)
+    HOMES.append((args.valkey, sub))
+
+
 def version_of(lst):
     return json.loads(base64.b64decode(json.loads(lst)["payload"]))["version"]
 
@@ -176,7 +207,7 @@ def main():
     # The production console signs the fleet's key list with the same key.
     # Running beside it makes the lists flap, and after go-live this run's
     # list (test keys only) stops every customer key until the console signs
-    # again. Its p1-* subscriptions also stay in vpc:home until removed.
+    # again. The homes it sets for its t-* subscriptions are removed at the end.
     unit = os.environ.get("VPC_CONSOLE_UNIT", "")
     if not unit:
         print("set VPC_CONSOLE_UNIT to the console's systemd user unit (the test checks it is stopped)", file=sys.stderr)
@@ -207,6 +238,9 @@ def main():
         return finish()
     A, B, D, R = (keys[n][0] for n in "ABDR")
     first, second = names[0], names[-1]
+    # homes are the operator's: the console's scheduler sets them in production
+    for n, h in (("a", first), ("b", second), ("d", second)):
+        set_home(args, f"t-{run}-{n}", h)
 
     # sdk: one chat per enclave, each on its own home
     for key, sn in ((A, first), (B, second)):
@@ -228,7 +262,7 @@ def main():
             step(f"sdk {sn}: streamed chat.completions", bool(text) and usage is not None, f"{text!r}, usage {usage and usage.total_tokens}")
         except Exception as e:
             step(f"sdk {sn}: streamed chat.completions", False, repr(e))
-    step("sdk: D's home taken on " + second, chat(slots[second], D, "ok")[0] == second)
+    step("sdk: D served on its home " + second, chat(slots[second], D, "ok")[0] == second)
 
     # pages
     if "pages" not in skip:
@@ -345,6 +379,11 @@ def main():
 
 
 def finish():
+    for addr, sub in HOMES:
+        try:
+            valkey(addr, "HDEL", "vpc:home", sub)
+        except Exception as e:
+            print(f"home of {sub} not removed: {e}", file=sys.stderr)
     bad = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(bad)}/{len(results)} passed")
     return 1 if bad else 0
