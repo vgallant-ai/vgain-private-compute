@@ -1,0 +1,182 @@
+{
+ "apiVersion": "v1",
+ "kind": "Service",
+ "metadata": {
+  "name": "vpc-trustee",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "selector": {
+   "app": "vpc-trustee"
+  },
+  "ports": [
+   {
+    "name": "grpc",
+    "port": 50005,
+    "targetPort": 50005
+   },
+   {
+    "name": "https",
+    "port": 50006,
+    "targetPort": 50006
+   }
+  ]
+ }
+}
+---
+{
+ "apiVersion": "apps/v1",
+ "kind": "StatefulSet",
+ "metadata": {
+  "name": "vpc-trustee",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "serviceName": "vpc-trustee",
+  "replicas": 1,
+  "selector": {
+   "matchLabels": {
+    "app": "vpc-trustee"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "vpc-trustee"
+    },
+    "annotations": {
+     "io.katacontainers.config.hypervisor.default_memory": "2048",
+     "io.katacontainers.config.hypervisor.default_vcpus": "2",
+     "io.katacontainers.config.hypervisor.kernel_params": "agent.guest_components_rest_api=attestation"
+    }
+   },
+   "spec": {
+    "runtimeClassName": "kata-qemu-tdx",
+    "nodeSelector": {
+     "intel.feature.node.kubernetes.io/tdx": "true",
+     "katacontainers.io/kata-runtime": "true"
+    },
+    "terminationGracePeriodSeconds": 10,
+    "containers": [
+     {
+      "name": "as",
+      "image": "ghcr.io/confidential-containers/staged-images/coco-as-grpc@sha256:3a656ce005fffbe702ab2d857845f46bacda4fa0024d3911dad93b66db864900",
+      "command": [
+       "/bin/sh",
+       "-c",
+       "umask 077 && printf %s \"$VPC_AS_CONFIG\" > /run/vpc-as/config.json && exec grpc-as --socket 127.0.0.1:50004 --config-file /run/vpc-as/config.json >/dev/null 2>&1"
+      ],
+      "env": [
+       {
+        "name": "VPC_AS_CONFIG",
+        "value": "{\"attestation_token_broker\":{\"build_name\":\"trustee-v0.23.0\",\"developer_name\":\"vgallant\",\"duration_min\":5,\"issuer_name\":\"vpc-as\",\"profile_name\":\"tag:github.com,2024:confidential-containers/Trustee\"},\"rvps_config\":{\"type\":\"BuiltIn\"},\"storage_backend\":{\"backends\":{\"local_fs\":{\"dir_path\":\"/opt/confidential-containers/attestation-service\"}},\"storage_type\":\"LocalFs\"},\"verifier_config\":{\"dcap_verifier\":{\"collateral_service\":\"https://api.trustedservices.intel.com/sgx/certification/v4/\",\"tcb_update_type\":\"standard\"},\"nvidia_verifier\":{\"type\":\"Remote\"}}}"
+       }
+      ],
+      "securityContext": {
+       "allowPrivilegeEscalation": false,
+       "capabilities": {
+        "drop": [
+         "ALL"
+        ]
+       }
+      },
+      "volumeMounts": [
+       {
+        "name": "as-config",
+        "mountPath": "/run/vpc-as"
+       },
+       {
+        "name": "as-work",
+        "mountPath": "/opt/confidential-containers/attestation-service"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "250m",
+        "memory": "512Mi"
+       },
+       "limits": {
+        "cpu": "2",
+        "memory": "1Gi"
+       }
+      }
+     },
+     {
+      "name": "front",
+      "image": "ghcr.io/vgallant-ai/vpc-trustee@sha256:79e8fc52ca995231b4bc826ee2ad8d954da1f9a82aceea8bb3a7ebf29fc9f523",
+      "env": [
+       {
+        "name": "VPC_RELEASE",
+        "value": "vpct-2026.12.03-3"
+       },
+       {
+        "name": "VPC_AS",
+        "value": "127.0.0.1:50004"
+       },
+       {
+        "name": "VPC_NAME",
+        "value": "vpc-trustee.vpc.svc.cluster.local"
+       }
+      ],
+      "securityContext": {
+       "runAsUser": 65532,
+       "runAsGroup": 65532,
+       "readOnlyRootFilesystem": true,
+       "allowPrivilegeEscalation": false,
+       "capabilities": {
+        "drop": [
+         "ALL"
+        ]
+       }
+      },
+      "ports": [
+       {
+        "name": "grpc",
+        "containerPort": 50005
+       },
+       {
+        "name": "https",
+        "containerPort": 50006
+       }
+      ],
+      "readinessProbe": {
+       "httpGet": {
+        "scheme": "HTTPS",
+        "path": "/healthz",
+        "port": 50006
+       },
+       "periodSeconds": 10,
+       "failureThreshold": 3
+      },
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "128Mi"
+       },
+       "limits": {
+        "cpu": "1",
+        "memory": "256Mi"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "as-config",
+      "emptyDir": {
+       "medium": "Memory",
+       "sizeLimit": "1Mi"
+      }
+     },
+     {
+      "name": "as-work",
+      "emptyDir": {
+       "medium": "Memory",
+       "sizeLimit": "64Mi"
+      }
+     }
+    ]
+   }
+  }
+ }
+}

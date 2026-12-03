@@ -1,0 +1,176 @@
+{
+ "apiVersion": "apps/v1",
+ "kind": "StatefulSet",
+ "metadata": {
+  "name": "vpc-slot",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "serviceName": "vpc-slot",
+  "replicas": 2,
+  "podManagementPolicy": "Parallel",
+  "selector": {
+   "matchLabels": {
+    "app": "vpc-slot"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "vpc-slot"
+    },
+    "annotations": {
+     "io.katacontainers.config.hypervisor.default_memory": "2048",
+     "io.katacontainers.config.hypervisor.default_vcpus": "16",
+     "io.katacontainers.config.hypervisor.kernel_params": "agent.guest_components_rest_api=attestation"
+    }
+   },
+   "spec": {
+    "runtimeClassName": "kata-qemu-nvidia-gpu-tdx",
+    "nodeSelector": {
+     "intel.feature.node.kubernetes.io/tdx": "true",
+     "katacontainers.io/kata-runtime": "true",
+     "nvidia.com/cc.ready.state": "true"
+    },
+    "terminationGracePeriodSeconds": 30,
+    "containers": [
+     {
+      "name": "replica",
+      "image": "ghcr.io/vgallant-ai/vpc-replica@sha256:4b3676bbd113394490055860439f6521dfed27afc41089cfe005a39e0e94431c",
+      "securityContext": {
+       "privileged": true
+      },
+      "env": [
+       {
+        "name": "VPC_KEYLIST_PUB",
+        "value": "RbruA5wF3RnQ42cHRgtyi0ZE6iW1PfBnDjgINXRSQaE="
+       },
+       {
+        "name": "VPC_RELEASE",
+        "value": "vpc-2026.12.03-7"
+       },
+       {
+        "name": "VPC_DOMAIN",
+        "value": "api.private.vgallant.ai"
+       },
+       {
+        "name": "VPC_SLOTS",
+        "value": "r00,r01"
+       },
+       {
+        "name": "VPC_VALKEY",
+        "value": "valkey.vpc.svc.cluster.local:6379"
+       },
+       {
+        "name": "VPC_VALKEY_PASSWORD_FILE",
+        "value": "/run/vpc/valkey/password"
+       },
+       {
+        "name": "VPC_MAIN_ROOTHASH",
+        "value": "389fca7f37a22251c824c995aa39a4554c1278d242cc273a773a785cd9c4129e"
+       },
+       {
+        "name": "VPC_MAIN_HASHOFFSET",
+        "value": "23772930048"
+       },
+       {
+        "name": "VPC_DRAFT_ROOTHASH",
+        "value": "e0c5999fbb5cf7a65cb249560a8d2f9eec732bc06afc3b5865a4aeee12ca023f"
+       },
+       {
+        "name": "VPC_DRAFT_HASHOFFSET",
+        "value": "3849117696"
+       },
+       {
+        "name": "VPC_POD_NAME",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "metadata.name"
+         }
+        }
+       },
+       {
+        "name": "VPC_POD_IP",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "status.podIP"
+         }
+        }
+       }
+      ],
+      "ports": [
+       {
+        "name": "https",
+        "containerPort": 8443
+       }
+      ],
+      "volumeDevices": [
+       {
+        "name": "main",
+        "devicePath": "/dev/vpc-main"
+       },
+       {
+        "name": "draft",
+        "devicePath": "/dev/vpc-draft"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "name": "valkey-auth",
+        "mountPath": "/run/vpc/valkey",
+        "readOnly": true
+       }
+      ],
+      "readinessProbe": {
+       "httpGet": {
+        "scheme": "HTTPS",
+        "path": "/healthz",
+        "port": 8443
+       },
+       "periodSeconds": 10,
+       "failureThreshold": 3
+      },
+      "resources": {
+       "limits": {
+        "cpu": "16",
+        "memory": "192Gi",
+        "nvidia.com/pgpu": "1"
+       },
+       "requests": {
+        "cpu": "4",
+        "memory": "192Gi",
+        "nvidia.com/pgpu": "1"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "main",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-main"
+      }
+     },
+     {
+      "name": "draft",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-draft"
+      }
+     },
+     {
+      "name": "valkey-auth",
+      "secret": {
+       "secretName": "valkey-auth",
+       "items": [
+        {
+         "key": "password",
+         "path": "password"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

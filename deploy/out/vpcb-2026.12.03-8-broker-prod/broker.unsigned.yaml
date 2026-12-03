@@ -1,0 +1,215 @@
+{
+ "apiVersion": "v1",
+ "kind": "Service",
+ "metadata": {
+  "name": "vpc-broker",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "clusterIP": "None",
+  "selector": {
+   "app": "vpc-broker"
+  },
+  "publishNotReadyAddresses": true,
+  "ports": [
+   {
+    "name": "api",
+    "port": 8443,
+    "targetPort": 8443
+   },
+   {
+    "name": "alpn",
+    "port": 8444,
+    "targetPort": 8444
+   }
+  ]
+ }
+}
+---
+{
+ "apiVersion": "apps/v1",
+ "kind": "StatefulSet",
+ "metadata": {
+  "name": "vpc-broker",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "serviceName": "vpc-broker",
+  "replicas": 2,
+  "podManagementPolicy": "Parallel",
+  "selector": {
+   "matchLabels": {
+    "app": "vpc-broker"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "vpc-broker"
+    },
+    "annotations": {
+     "io.katacontainers.config.hypervisor.default_memory": "2048",
+     "io.katacontainers.config.hypervisor.default_vcpus": "2",
+     "io.katacontainers.config.hypervisor.kernel_params": "agent.guest_components_rest_api=attestation"
+    }
+   },
+   "spec": {
+    "runtimeClassName": "kata-qemu-tdx",
+    "nodeSelector": {
+     "intel.feature.node.kubernetes.io/tdx": "true",
+     "katacontainers.io/kata-runtime": "true"
+    },
+    "terminationGracePeriodSeconds": 10,
+    "containers": [
+     {
+      "name": "broker",
+      "image": "ghcr.io/vgallant-ai/vpc-broker@sha256:45a1716665adf4544641e1ee91a1b1207f1ef88520a23130298a1abcdf090469",
+      "env": [
+       {
+        "name": "VPC_RELEASE",
+        "value": "vpcb-2026.12.03-8"
+       },
+       {
+        "name": "VPC_DOMAIN",
+        "value": "api.private.vgallant.ai"
+       },
+       {
+        "name": "VPC_SLOTS",
+        "value": "r00,r01"
+       },
+       {
+        "name": "VPC_ACCEPT",
+        "value": "[{\"mr_config_id\":\"b484e129bccc0c9ba2531b39d9dba201c69645fe6b29d094ad60bcac05d72b2a5783724a5cc2c317f929960829af0232\",\"mr_td\":\"382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0\",\"rtmr_0\":\"7bf57f2bf5ead40047567c37d76726537b33fabd1ac4edf995c13ed39c83696ba1983695a98ef8fe6cf8e6df92ff0683\",\"rtmr_1\":\"97fa8ac275f656b876de7c68709608bfe6ace60b58a3b8fb6e990c15bd8711ce8807ed86956f39b62afb9a9daee80227\",\"rtmr_2\":\"48c95d5f54edaf33da2c8b9d172c16f245429567f7fc55a40d424c2e0068af957a4125821ffa6c348e102f49d32b515f\"}]"
+       },
+       {
+        "name": "VPC_ACME_DIRECTORY",
+        "value": "https://acme-v02.api.letsencrypt.org/directory"
+       },
+       {
+        "name": "VPC_ACME_FALLBACK_DIRECTORY",
+        "value": "https://dv.acme-v02.api.pki.goog/directory"
+       },
+       {
+        "name": "VPC_ACME_FALLBACK_EAB_DIR",
+        "value": "/run/vpc/eab"
+       },
+       {
+        "name": "VPC_ACME_EMAIL",
+        "value": "security@vgallant.ai"
+       },
+       {
+        "name": "VPC_VALKEY",
+        "value": "valkey.vpc.svc.cluster.local:6379"
+       },
+       {
+        "name": "VPC_VALKEY_PASSWORD_FILE",
+        "value": "/run/vpc/valkey/password"
+       },
+       {
+        "name": "VPC_TRUSTEE",
+        "value": "vpc-trustee.vpc.svc.cluster.local:50005"
+       },
+       {
+        "name": "VPC_TRUSTEE_HTTPS",
+        "value": "vpc-trustee.vpc.svc.cluster.local:50006"
+       },
+       {
+        "name": "VPC_TRUSTEE_ACCEPT",
+        "value": "[{\"mr_config_id\":\"090a466b9c2db9d20868268bcda22cb5f63fee0282041fd5009966cd45f5a76f8ad9a16bc9efeaab1b9f13d986134f70\",\"mr_td\":\"382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0\",\"rtmr_0\":\"1c6fe5b3b1661a099bc920eb8be0f59f7424ba6d47ef0a7bd705f4b4a32d91b64442014bb9e914c0c7639f1bd357365f\",\"rtmr_1\":\"cbfbcb1e03f2d7d7c7ce3029bf1d6bdd3490652ec33d4ee61f0986255e6ee28184b47ecec29c6036167b601362746948\",\"rtmr_2\":\"2b568053c5e76702695e8dc576bba6fb1e81282e3b0f210287c826af1acaf5368e8090834ed92c2c51cf0b70d665133d\"}]"
+       },
+       {
+        "name": "VPC_POD_NAME",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "metadata.name"
+         }
+        }
+       },
+       {
+        "name": "VPC_POD_IP",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "status.podIP"
+         }
+        }
+       }
+      ],
+      "securityContext": {
+       "runAsUser": 65532,
+       "runAsGroup": 65532,
+       "allowPrivilegeEscalation": false,
+       "readOnlyRootFilesystem": true,
+       "capabilities": {
+        "drop": [
+         "ALL"
+        ]
+       }
+      },
+      "ports": [
+       {
+        "name": "api",
+        "containerPort": 8443
+       },
+       {
+        "name": "alpn",
+        "containerPort": 8444
+       }
+      ],
+      "volumeMounts": [
+       {
+        "name": "valkey-auth",
+        "mountPath": "/run/vpc/valkey",
+        "readOnly": true
+       },
+       {
+        "name": "acme-eab",
+        "mountPath": "/run/vpc/eab",
+        "readOnly": true
+       }
+      ],
+      "readinessProbe": {
+       "httpGet": {
+        "scheme": "HTTPS",
+        "path": "/healthz",
+        "port": 8443
+       },
+       "periodSeconds": 10,
+       "failureThreshold": 3
+      },
+      "resources": {
+       "requests": {
+        "cpu": "250m",
+        "memory": "512Mi"
+       },
+       "limits": {
+        "cpu": "2",
+        "memory": "512Mi"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "valkey-auth",
+      "secret": {
+       "secretName": "valkey-auth",
+       "items": [
+        {
+         "key": "password",
+         "path": "password"
+        }
+       ]
+      }
+     },
+     {
+      "name": "acme-eab",
+      "secret": {
+       "secretName": "vpc-broker-eab",
+       "optional": true
+      }
+     }
+    ]
+   }
+  }
+ }
+}
