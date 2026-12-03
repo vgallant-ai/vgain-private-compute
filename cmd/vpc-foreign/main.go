@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-acme/lego/v5/certcrypto"
 	"github.com/go-acme/lego/v5/certificate"
 	"github.com/go-acme/lego/v5/challenge/dns01"
 	"github.com/redis/go-redis/v9"
@@ -95,7 +96,7 @@ func main() {
 			os.Exit(2)
 		}
 		_ = acct.Client.Challenge.SetDNS01Provider(&txt{cf: cf, zid: zid, ids: map[string]string{}})
-		_, err = acct.Client.Certificate.Obtain(ctx, certificate.ObtainRequest{Domains: []string{*name}})
+		_, err = acct.Client.Certificate.Obtain(ctx, certificate.ObtainRequest{Domains: []string{*name}, KeyType: certcrypto.EC256})
 		switch {
 		case err == nil:
 			fmt.Println("FAIL 1: the CA ISSUED a certificate to the foreign account")
