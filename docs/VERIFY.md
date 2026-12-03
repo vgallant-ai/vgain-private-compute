@@ -127,6 +127,21 @@ manifest lists the release's measurements: MRTD (the virtual firmware),
 MRCONFIGID (the measured launch configuration), RTMR0 to RTMR2 (the boot
 chain, kernel and command line) and the TD attributes.
 
+The same two files are attached to the GitHub Release named `$REL` in our
+public repository, where GitHub keeps them unchangeable. To fetch them from
+there instead of from our store:
+
+```bash
+GH=https://github.com/vgallant-ai/vgain-private-compute/releases/download/$REL
+curl -fsSL "$GH/$REL.json" -o release.json
+curl -fsSL "$GH/$REL.json.sigstore.json" -o release.json.sigstore.json
+gh release verify-asset "$REL" release.json --repo vgallant-ai/vgain-private-compute
+```
+
+`gh release verify-asset` (GitHub CLI, signed in to any account) checks
+GitHub's signed record of the release's files. The `cosign` check above
+still applies to these files.
+
 If you reviewed a particular release, compare `$REL` with its name.
 
 ## Step 4. Check the TDX Quote With Google's go-tdx-guest

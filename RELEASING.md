@@ -84,8 +84,17 @@ release, publishes SLSA build provenance, and keyless-signs each manifest
 with cosign on a GitHub-hosted runner (entry in the public Rekor log). Only
 this workflow's identity on `refs/heads/main` passes the customer's check.
 
-Copy each manifest and its `.sigstore.json` bundle into the evidence store,
-then run [`vgain-attest`](https://github.com/vgallant-ai/vgain-attest)
+A second job of the same workflow publishes each new release's manifest
+and `.sigstore.json` bundle as a GitHub Release named after the release,
+tagged at the commit the manifest was built from. Release immutability is
+on for this repository: a published release's files cannot be changed or
+removed, its tag cannot move, and GitHub signs a release attestation
+(`gh release verify <release>`). A release is published once, by the first
+run that signs it; later runs leave it as it is. The publishing job has no
+signing identity, and the signing job cannot write to the repository.
+
+Copy each release's two files from its GitHub Release into the evidence
+store, then run [`vgain-attest`](https://github.com/vgallant-ai/vgain-attest)
 against the live endpoint. It must exit 0.
 
 ## 6. Afterwards
