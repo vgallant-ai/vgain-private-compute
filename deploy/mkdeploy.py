@@ -8,7 +8,7 @@
                                                       Trustee in its own enclave: the Attestation Service
                                                       (127.0.0.1 only) and the vpc-trustee front
   mkdeploy.py broker <out.yaml> <image@digest> <release> <accept.json> <trustee-accept.json>
-                     [--slots r00,r01] [--prod]
+                     [--slots r00,r01] [--prod] [--revoke <revoke.json>]
   mkdeploy.py haproxy <out.yaml>                      entry point on :443 and :30450 (untrusted, host network)
 
 "slots" writes the StatefulSet (vpc-slot, 2 replicas; or vpc-twin, 1
@@ -238,11 +238,26 @@ LE_PROD = "https://acme-v02.api.letsencrypt.org/directory"
 GOOGLE_TEST = "https://dv.acme-v02.test-api.pki.goog/directory"
 GOOGLE_PROD = "https://dv.acme-v02.api.pki.goog/directory"
 
-def brokers(image, release, accept, trustee_accept, slot_names, prod):
+def revocations(path):
+    """revoke.json: the certificates a broker release may revoke, a list of
+    {"sha256": <certificate DER SHA-256>, "serial": <hex>} (cmd/vpc-broker/revoke.go)."""
+    hexd = set("0123456789abcdef")
+    rv = json.load(open(path))
+    if not isinstance(rv, list) or not rv:
+        sys.exit("revoke.json must be a non-empty list")
+    for r in rv:
+        if (not isinstance(r, dict) or set(r) != {"sha256", "serial"} or len(r["sha256"]) != 64
+                or not set(r["sha256"]) <= hexd or not 0 < len(r["serial"]) <= 40 or not set(r["serial"]) <= hexd):
+            sys.exit(f"revoke.json: want {{sha256, serial}} in lowercase hex, got {r!r}")
+    if len({r["sha256"] for r in rv}) != len(rv):
+        sys.exit("revoke.json: a certificate is listed twice")
+    return sorted(rv, key=lambda r: r["sha256"])
+
+def brokers(image, release, accept, trustee_accept, slot_names, prod, revoke=None):
     """Two CPU-only enclaves (kata-qemu-tdx). Everything they trust is a
     literal env value (pinned by genpolicy, measured by initdata): the
     accepted replica and Trustee measurements, the CA directory, the domain,
-    the slots."""
+    the slots, and the certificates they may revoke (--revoke)."""
     acc = json.load(open(accept))
     if not isinstance(acc, list) or not acc:
         sys.exit("accept.json must be a non-empty list")
@@ -261,9 +276,11 @@ def brokers(image, release, accept, trustee_accept, slot_names, prod):
            {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"},
            {"name": "VPC_TRUSTEE", "value": "vpc-trustee.vpc.svc.cluster.local:50005"},
            {"name": "VPC_TRUSTEE_HTTPS", "value": "vpc-trustee.vpc.svc.cluster.local:50006"},
-           {"name": "VPC_TRUSTEE_ACCEPT", "value": json.dumps(tacc, separators=(",", ":"), sort_keys=True)},
-           {"name": "VPC_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
-           {"name": "VPC_POD_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}}]
+           {"name": "VPC_TRUSTEE_ACCEPT", "value": json.dumps(tacc, separators=(",", ":"), sort_keys=True)}]
+    if revoke:  # absent otherwise, so a release without one generates as before
+        env.append({"name": "VPC_REVOKE", "value": json.dumps(revocations(revoke), separators=(",", ":"), sort_keys=True)})
+    env += [{"name": "VPC_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+            {"name": "VPC_POD_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}}]
     lbl = {"app": "vpc-broker"}
     pod = {"metadata": {"labels": lbl,
                         "annotations": {"io.katacontainers.config.hypervisor.default_memory": "2048",
@@ -405,7 +422,8 @@ if __name__ == "__main__":
         write(a[1], trustee(a[2], a[3]))
     elif a[:1] == ["broker"]:
         sl = a[a.index("--slots") + 1] if "--slots" in a else "r00,r01"
-        write(a[1], brokers(a[2], a[3], a[4], a[5], sl, "--prod" in a))
+        rv = a[a.index("--revoke") + 1] if "--revoke" in a else None
+        write(a[1], brokers(a[2], a[3], a[4], a[5], sl, "--prod" in a, rv))
     elif a[:1] == ["haproxy"]:
         write(a[1], haproxy())
     elif a[:1] == ["slots"]:

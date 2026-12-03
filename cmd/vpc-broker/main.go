@@ -17,6 +17,9 @@
 // Trustee), orders the certificate for exactly {domain, slot.domain}, and
 // installs the chain on the slot. The broker never sees a slot's private
 // key.
+//
+// A release may also name certificates to revoke, in its measured
+// configuration (revoke.go).
 package main
 
 import (
@@ -79,6 +82,7 @@ type config struct {
 	Valkey, ValkeyPassword       string
 	Trustee, TrusteeHTTPS, AA    string
 	Accepted, TrusteeAccepted    []trustee.Accepted
+	Revoke                       []Revocation // certificates this release ends (revoke.go)
 	Listen, ALPNListen           string
 }
 
@@ -117,6 +121,9 @@ func load() (*config, error) {
 	}
 	if err := json.Unmarshal([]byte(os.Getenv("VPC_TRUSTEE_ACCEPT")), &c.TrusteeAccepted); err != nil || len(c.TrusteeAccepted) == 0 {
 		return nil, errors.New("VPC_TRUSTEE_ACCEPT must be a JSON list of accepted Trustee release measurements")
+	}
+	if c.Revoke, err = parseRevoke(os.Getenv("VPC_REVOKE")); err != nil {
+		return nil, err
 	}
 	// Secrets come from mounted files, not the measured environment: the
 	// Valkey password (Valkey is untrusted) and Google's EAB key.
@@ -176,7 +183,11 @@ type broker struct {
 	recs      []kept // signed records, oldest first (genesis first)
 	pushErr   string // last failure to copy records to Valkey
 	peerTPs   map[string][]string
-	status    map[string]slotStatus // last outcome per slot (production brokers have no logs)
+	status    map[string]slotStatus  // last outcome per slot (production brokers have no logs)
+	revokes   map[string]revokeState // VPC_REVOKE entries by SHA-256, and their outcome
+	revoking  bool                   // a revocation run is in progress
+	revokeAt  time.Time              // when the last run started
+	revokeErr string                 // why the last run failed
 }
 
 // kept is one signed record and the evidence-store blobs it names.
@@ -227,7 +238,11 @@ func run(log *slog.Logger) error {
 	defer stop()
 
 	b := &broker{cfg: cfg, log: log, issued: map[string]bool{}, backoff: map[string]time.Duration{},
-		nextTry: map[string]time.Time{}, peerTPs: map[string][]string{}, status: map[string]slotStatus{}}
+		nextTry: map[string]time.Time{}, peerTPs: map[string][]string{}, status: map[string]slotStatus{},
+		revokes: map[string]revokeState{}}
+	for _, r := range cfg.Revoke {
+		b.revokes[r.SHA256] = revokeState{Serial: r.Serial, Result: "listed"}
+	}
 	host := fmt.Sprintf("vpc-broker-%s.vpc-broker.vpc.svc.cluster.local", cfg.Name[1:])
 	if b.id, err = tlsid.New([]string{host}); err != nil {
 		return err
@@ -559,6 +574,14 @@ func (b *broker) serveAPI(ctx context.Context) {
 		h := map[string]any{"broker": b.cfg.Name, "accounts": len(b.accounts), "release": b.cfg.Release, "clock": clock,
 			"stage": b.stage, "slots": st, "attested_peer_accounts": peers, "records": len(b.recs),
 			"records_push_error": b.pushErr}
+		if len(b.revokes) > 0 {
+			h["revocations"] = maps.Clone(b.revokes)
+			h["revoke_run"] = struct {
+				Running bool      `json:"running"`
+				Started time.Time `json:"started,omitzero"`
+				Error   string    `json:"error,omitempty"`
+			}{b.revoking, b.revokeAt.UTC(), b.revokeErr}
+		}
 		b.mu.Unlock()
 		httpx.JSON(w, 200, h)
 	})
@@ -614,6 +637,9 @@ func (b *broker) serveAPI(ctx context.Context) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write(v)
 	})
+	// Revokes listed certificates (revoke.go): the operator triggers it after
+	// CAA names this broker's account.
+	mux.HandleFunc("POST /v1/revoke", b.handleRevoke(ctx))
 	srv := &http.Server{Addr: b.cfg.Listen, Handler: mux, TLSConfig: b.id.ServerConfig(),
 		ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
@@ -823,42 +849,62 @@ func (b *broker) tendLoop(ctx context.Context) {
 	}
 }
 
-// tend certifies one slot if it needs it.
-func (b *broker) tend(ctx context.Context, slot string) (string, error) {
+// slotProbe is what a slot shows on first contact.
+type slotProbe struct {
+	Slot     home.Slot
+	SPKI     [32]byte            // SHA-256 of the key it presents
+	Chain    []*x509.Certificate // the chain it serves
+	CASigned bool
+}
+
+// probe reads a slot's record and connects to it; nil when it is not running.
+func (b *broker) probe(ctx context.Context, slot string) (*slotProbe, error) {
 	raw, err := b.rdb.Get(ctx, "vpc:slot:"+slot).Bytes()
 	if errors.Is(err, redis.Nil) {
-		return "slot not running", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var s home.Slot
-	if err := json.Unmarshal(raw, &s); err != nil || s.Name != slot {
-		return "", errors.New("bad slot record")
+	p := &slotProbe{}
+	if err := json.Unmarshal(raw, &p.Slot); err != nil || p.Slot.Name != slot {
+		return nil, errors.New("bad slot record")
 	}
-	// First contact: learn the key the slot presents and its current chain.
-	var got [32]byte
-	var chain []*x509.Certificate
-	pc := tlsid.PinnedClientConfig([32]byte{}, &got)
+	pc := tlsid.PinnedClientConfig([32]byte{}, &p.SPKI)
 	inner := pc.VerifyConnection
 	pc.VerifyConnection = func(cs tls.ConnectionState) error {
-		chain = cs.PeerCertificates
+		p.Chain = cs.PeerCertificates
 		return inner(cs)
 	}
-	probe := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: pc}}
-	hb, err := get(ctx, probe, "https://"+s.Addr+"/healthz")
-	probe.CloseIdleConnections()
+	hc := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: pc}}
+	hb, err := get(ctx, hc, "https://"+p.Slot.Addr+"/healthz")
+	hc.CloseIdleConnections()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var h struct {
 		Slot     string `json:"slot"`
 		CASigned bool   `json:"ca_signed"`
 	}
 	if err := json.Unmarshal(hb, &h); err != nil || h.Slot != slot {
-		return "", errors.New("slot health answer is for another slot")
+		return nil, errors.New("slot health answer is for another slot")
 	}
-	need, why, replaces := b.needs(ctx, h.CASigned, chain)
+	p.CASigned = h.CASigned
+	return p, nil
+}
+
+// tend certifies one slot if it needs it.
+func (b *broker) tend(ctx context.Context, slot string) (string, error) {
+	// First contact: learn the key the slot presents and its current chain.
+	p, err := b.probe(ctx, slot)
+	if err != nil {
+		return "", err
+	}
+	if p == nil {
+		return "slot not running", nil
+	}
+	s, got, chain := p.Slot, p.SPKI, p.Chain
+	need, why, replaces := b.needs(ctx, p.CASigned, chain)
 	if !need {
 		return "certificate current", nil
 	}

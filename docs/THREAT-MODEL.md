@@ -49,7 +49,7 @@ subscription without a home is served where it lands.
 |---|---|---|
 | The key list | Revoke your keys, or add a key to your subscription | An added key gets its own requests only. It cannot reach your cached context, because the cache is tied to each key |
 | Which release runs | Deploy another release | Only a release signed by our public GitHub release workflow passes the checks, and every release is public and reproducible from this source |
-| DNS and certificate authority records | Point the name elsewhere, or try to get a certificate outside the broker | CAA records allow only the broker's accounts. Any other certificate shows up in public certificate logs without a matching attestation record, and we watch for that |
+| DNS and certificate authority records | Point the name elsewhere, or try to get a certificate outside the broker | CAA records allow only the broker's accounts. Any other certificate shows up in public certificate logs without a matching attestation record, and we watch for that. We retire such a certificate by revoking it through a broker release that names it, so the release shows what was revoked |
 | Home GPUs, and the order of a full GPU's waiting line | Make your requests wait longer than others' | Availability only. The order decides only who goes next when room frees. It cannot admit more than the GPU has room for, reach a request's content, or shorten a request's own deadline. Without our order the line is first come, first served |
 | The servers | Stop or slow the service | Nothing. Confidential computing protects secrecy, not availability |
 | Billing | Change prices | Not a confidentiality matter. The context and answer limits are set by the enclave release |

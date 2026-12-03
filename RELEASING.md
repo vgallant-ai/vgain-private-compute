@@ -55,6 +55,14 @@ firmware, kernel and command line; MRCONFIGID comes from the dry runs. Then:
 deploy/deploy.sh --broker <broker image@sha256:…> vpcb-<date>-<n> accept.json trustee-accept.json --prod --dry
 ```
 
+A certificate for our names that no published release accounts for (one
+issued by a broker release that was never recorded, say) is retired by
+revoking it. List it in `revoke.json`, as `[{"sha256": <SHA-256 of the
+certificate's DER>, "serial": <hex>}, …]`, and add `--revoke revoke.json` to
+the broker dry run. The list is measured with the rest of the broker's
+configuration, so the release itself shows which certificates its brokers
+may revoke.
+
 ## 4. Deploy, in Order
 
 1. **Trustee.** The brokers check every quote with it.
@@ -68,7 +76,16 @@ deploy/deploy.sh --broker <broker image@sha256:…> vpcb-<date>-<n> accept.json 
    checks each broker's attestation and prints the CAA record set naming only
    its accounts; `-apply` writes it. Until then the brokers' new accounts
    cannot get certificates.
-4. **Replicas,** one at a time, so the other keeps serving. Each gets its
+4. **Revoke,** if the broker release lists certificates. Send them to one
+   broker: `curl -k --data-binary @revoke.pem https://<broker>:8443/v1/revoke`.
+   The broker refuses any certificate a replica is serving, proves control
+   of the names with TLS-ALPN-01 without finalizing an order (so nothing is
+   issued and no certificate allowance is used), revokes each certificate
+   with reason cessationOfOperation, and deactivates the authorizations.
+   `/healthz` shows each certificate's result under `revocations`. The CA
+   checks CAA first, so this works only after step 3. `vpc-audit` then
+   lists those certificates as REVOKED, and they no longer fail it.
+5. **Replicas,** one at a time, so the other keeps serving. Each gets its
    certificate from a broker only after the broker has checked its quote
    against `accept.json`.
 
