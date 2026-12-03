@@ -62,6 +62,9 @@ func TestVerifySignedManifests(t *testing.T) {
 	if err != nil || got != replicaRel {
 		t.Fatalf("broker accepts %q, %v", got, err)
 	}
+	if got, err := bp.AcceptedRelease(readRel(t, repo, nextRel).TD.Accepted()); err != nil || got != nextRel {
+		t.Fatalf("broker accepts %q, %v", got, err)
+	}
 	other := rep.TD.Accepted()
 	other.RTMR2 = strings.Repeat("0", 96)
 	if _, err := bp.AcceptedRelease(other); err == nil {

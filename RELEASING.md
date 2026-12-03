@@ -96,6 +96,9 @@ replica that restarts again and again can run out.
 
 Commit `releases/<release>/` (see [releases/README.md](releases/README.md))
 and `deploy/out/<release>-<kind>-prod/` for each release, and push to `main`.
+A replica release that the new broker release accepts is recorded with it,
+even before it is deployed; a broker release whose appraisal code differs
+from the new one is removed (releases/README.md says why).
 The `release-manifests` workflow builds a manifest for every recorded
 release, publishes SLSA build provenance, and keyless-signs each manifest
 with cosign on a GitHub-hosted runner (entry in the public Rekor log). Only

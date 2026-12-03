@@ -12,8 +12,9 @@ import (
 
 const (
 	replicaRel = "vpc-2026.12.03-7"
-	brokerRel  = "vpcb-2026.12.03-8"
-	trusteeRel = "vpct-2026.12.03-3"
+	nextRel    = "vpc-2026.12.03-8" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.03-9"
+	trusteeRel = "vpct-2026.12.03-4"
 )
 
 func repoRoot(t *testing.T) string {
@@ -93,7 +94,9 @@ func TestCommittedReleases(t *testing.T) {
 	bro := readRel(t, repo, brokerRel)
 	bp, _ := predicate(t, o, bro)
 	a := bp.Appraisal
-	if a == nil || len(a.Accepted) != 1 || a.Accepted[0].Release != replicaRel || a.Accepted[0].Accepted != rep.TD.Accepted() {
+	next := readRel(t, repo, nextRel)
+	if a == nil || len(a.Accepted) != 2 || a.Accepted[0].Release != replicaRel || a.Accepted[0].Accepted != rep.TD.Accepted() ||
+		a.Accepted[1].Release != nextRel || a.Accepted[1].Accepted != next.TD.Accepted() {
 		t.Fatalf("accepted %+v", a)
 	}
 	if len(a.Checkers) != 3 || len(a.GPU.NRASAffirmed) == 0 || len(a.GPU.NRASValidChains) == 0 {
