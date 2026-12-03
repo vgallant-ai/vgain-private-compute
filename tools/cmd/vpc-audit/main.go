@@ -36,6 +36,10 @@
 //
 //  4. Recorded certificates that CT does not show are listed (WARN).
 //
+//  5. A certificate that fails step 2 or 3 but that its CA has revoked, as
+//     the CA's signed CRL shows, is REVOKED: listed with why it would fail,
+//     and it does not fail the result (revoked.go).
+//
 // A published release is one of two things. With -manifest-repo, it is a
 // release manifest in the store (releases/<release>.json) keyless-signed by
 // that repository's release workflow on main, run on a GitHub-hosted runner
@@ -85,7 +89,7 @@ import (
 
 // Finding is the verdict on one CT certificate.
 type Finding struct {
-	Verdict    string    `json:"verdict"` // OK, FAIL, SKIP
+	Verdict    string    `json:"verdict"` // OK, FAIL, SKIP, REVOKED
 	Serial     string    `json:"serial"`
 	SPKISHA256 string    `json:"spki_sha256"`
 	Names      []string  `json:"names"`
@@ -106,6 +110,7 @@ type Finding struct {
 	SlotMRConfigID   string    `json:"slot_mr_config_id,omitempty"`
 	TrusteeRelease   string    `json:"trustee_release,omitempty"` // with -manifest-identity, when recorded
 	Why              string    `json:"why,omitempty"`
+	Revoked          *Revoked  `json:"revoked,omitempty"` // REVOKED: the CRL entry
 }
 
 // Report is the audit's result.
@@ -195,7 +200,7 @@ func main() {
 	} else {
 		r = store.Dir(*storeF)
 	}
-	a := &auditor{r: r, getter: &appraise.Cache{}, brokers: brokers, staging: *staging, gens: map[string]*genesisResult{}, mans: map[string]manifestResult{}}
+	a := &auditor{r: r, getter: &appraise.Cache{}, brokers: brokers, staging: *staging, hc: hc, gens: map[string]*genesisResult{}, mans: map[string]manifestResult{}}
 	var given []string
 	if *manID != "" {
 		given = append(given, fmt.Sprintf("release manifests signed by %s (issuer %s%s)", *manID, *manIss, runnerNote(signer.RunnerEnvironment)))
@@ -235,6 +240,7 @@ type auditor struct {
 	brokers []string         // -broker-mrconfigid
 	man     manifestVerifier // -manifest-identity
 	staging bool
+	hc      *http.Client // CRLs and issuer certificates (revoked.go)
 	ix      *store.Index
 	gens    map[string]*genesisResult // genesis statement SHA-256 → result
 	mans    map[string]manifestResult // release → its verified manifest
@@ -414,12 +420,23 @@ func (a *auditor) audit(ctx context.Context, set certSet, rep *Report) {
 			f.Verdict, f.Why = "FAIL", "evidence store unreadable"
 			failed = true
 		default:
+			for _, e := range a.ix.Records { // in CT, whether or not they check out
+				if e.Type == "issuance" && e.Serial == f.Serial && e.SPKISHA256 == f.SPKISHA256 {
+					seen[e.SHA256] = true
+				}
+			}
 			if err := a.match(ctx, c, &f); err != nil {
-				f.Verdict, f.Why = "FAIL", err.Error()
-				failed = true
+				f.Why = err.Error()
+				switch rv, rerr := a.revocation(ctx, c.Cert); {
+				case rerr != nil:
+					f.Verdict, f.Why, failed = "FAIL", f.Why+"; revocation not known: "+rerr.Error(), true
+				case rv == nil:
+					f.Verdict, f.Why, failed = "FAIL", f.Why+"; not revoked (its CA's CRL)", true
+				default:
+					f.Verdict, f.Revoked = "REVOKED", rv
+				}
 			} else {
 				f.Verdict = "OK"
-				seen[f.Record] = true
 			}
 		}
 		rep.Certificates = append(rep.Certificates, f)
@@ -677,6 +694,9 @@ func printReport(r *Report) {
 			if f.TrusteeRelease != "" {
 				fmt.Printf("     appraised with Trustee enclave %s\n", f.TrusteeRelease)
 			}
+		} else if f.Revoked != nil {
+			fmt.Printf("     revoked %s (%s) per %s of %s\n     would fail: %s\n", f.Revoked.At.Format(time.RFC3339),
+				f.Revoked.Reason, f.Revoked.CRL, f.Revoked.CRLThisUpdate.Format(time.RFC3339), f.Why)
 		} else {
 			fmt.Printf("     %s\n", f.Why)
 		}
