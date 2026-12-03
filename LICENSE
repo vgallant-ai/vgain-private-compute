@@ -1,0 +1,52 @@
+VGAIN Private Compute Verify-Only Source License
+Version 1.0
+
+Copyright (c) 2026 V Gallant Sdn Bhd (202401039073). All rights reserved.
+
+1. Permission. Any person may view, analyze, compile and run the source code
+   in this repository (the "Software"), and compare what it builds with the
+   published releases of the VGAIN Private Compute service, solely for the
+   purpose of:
+
+   (a) auditing the security and privacy properties of the Software and of
+       the service; and
+
+   (b) verifying that a release is reproducible from the Software, and that
+       its cryptographic hashes and measurements match those the service
+       reports.
+
+   Changes made only for these purposes, and kept to yourself, are permitted.
+
+2. Sharing findings. You may publish the results of that auditing and
+   verification, including short excerpts of the Software needed to explain
+   them. Please report security issues privately first, as SECURITY.md
+   describes.
+
+3. Restrictions. Redistribution of the Software, and use of the Software or
+   any part of it for any other purpose, including to provide or build a
+   product or service, are prohibited unless the copyright holder permits it
+   in writing.
+
+4. Other licenses. Files that carry their own license notice, and the
+   third-party components listed in NOTICE, remain under their own licenses.
+   This license does not limit any right those licenses grant.
+
+5. Names. This license grants no right to use the names, trademarks or logos
+   of V Gallant or VGAIN.
+
+6. Termination. Your rights under this license end automatically if you
+   breach it.
+
+7. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+   NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+   USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+8. Governing law. This license is governed by the laws of Malaysia.
+
+The tool customers use to check the service, vgain-attest, is a separate
+repository under the Apache License 2.0:
+https://github.com/vgallant-ai/vgain-attest

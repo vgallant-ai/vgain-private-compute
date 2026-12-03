@@ -1,0 +1,195 @@
+# Reproduce a Release
+
+Each VGAIN Private Compute enclave runs images pinned by digest. The agent policy pins those digests, initdata carries the policy, and the quote's MRCONFIGID is the SHA-384 of initdata. This file shows how to go from the source to the MRCONFIGID a quote carries, and how to check that the images at those digests hold what the source says. [VERIFY.md](VERIFY.md) checks a running endpoint against a release; this file checks the release against its source.
+
+Results of each run: [Results](#results).
+
+## The Chain
+
+| Link | What You Check | Step |
+|---|---|---|
+| Source | The release names a commit. Each image carries it in `/opt/vpc/SOURCE_COMMIT`. | 1 |
+| Go programs (`vpc-term`, `vpc-broker`, `vpc-trustee`) | They rebuild **byte for byte** from that commit. | 2 |
+| The replica's Python packages | Every file equals a file of a **published wheel**. The only exceptions are the three files `image/vllm-cc-fixes.patch` changes, and those equal the wheel's files plus the patch. | 3 |
+| Bytecode | Every `.pyc` holds the compiled code of the source beside it. | 3 |
+| The rest of the replica image | The interpreter is a published CPython build. OS packages come from Ubuntu's archive on a pinned Ubuntu base. The CUDA home is the symlinks in `image/cudahome.links`. | 4 |
+| Trustee's Attestation Service | It is CoCo's own published image for Trustee v0.23.0, pinned by digest. | 5 |
+| Agent policy and initdata | They regenerate **byte for byte** from the image digests. | 6 |
+| MRCONFIGID | It is the SHA-384 of `initdata.measured.toml`. It equals the release record, the signed manifest and the quote. | 6 |
+| Model disks | They rebuild from the Hugging Face repository and commit the manifest names, with the Modelwrap release it names, to the same fingerprint. | [VERIFY.md Step 6](VERIFY.md#step-6-rebuild-the-model-disks-optional) |
+| MRTD, RTMR0–2 | They come from Kata 4.4.0's TD firmware, guest kernel and kernel command line. | [Known Limits](#known-limits) |
+
+## What a Release Publishes
+
+- `releases/<release>/release.json`: the kind (replica, broker or trustee), its deploy directory, the source commit and the measurements a quote must carry.
+- `deploy/out/<release>-<kind>-prod/`: the workload as applied, with images pinned by digest (`<kind>.yaml`), the policy inputs (`settings/`, `initdata.toml`) and the initdata the quote measures (`initdata.measured.toml`).
+- The release manifest, signed by our GitHub Actions release workflow on a GitHub-hosted runner and logged in the public Rekor log. Get and check it as in [VERIFY.md Step 3](VERIFY.md#step-3-get-the-release-manifest-and-check-its-signature).
+- For a replica, `releases/<release>/wheels.list`: the published wheel of every Python package, with its URL and SHA-256.
+- For a broker, `releases/<release>/accept.json` and `trustee-accept.json`: the replica and Trustee measurements it may certify. They are inputs of its policy.
+
+## What You Need
+
+- git, Python 3.12 with PyYAML, and Docker (or any tool that pulls an image by digest and copies files out of it).
+- Go 1.26.5. Run `GOTOOLCHAIN=go1.26.5 go version`: with any Go 1.21 or later installed, Go fetches that exact toolchain and checks it against Go's checksum database.
+- Kata Containers 4.4.0 tools: `kata-tools-static-4.4.0-amd64.tar.zst` from Kata's 4.4.0 release, SHA-256 `bec610d4e01eb97eb41f1f00848e44fdf0d3422a881b2b751abe867a656ee40b`. Unpack it and point `KATA_TOOLS` at its `opt/kata`. It carries `genpolicy` and `rules.rego` (SHA-256 `0dd95a1d9d194e8e2ce71ba5befb40c813475457b100c35d9f26a1dc77894d10`).
+- The release's images, which the deploy files name. They are public at `ghcr.io/vgallant-ai`.
+
+## Step 1. Pick the Release and Its Source
+
+```sh
+git clone https://github.com/vgallant-ai/vgain-private-compute && cd vgain-private-compute
+REL=<release>                                          # ls releases/
+SRC=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' releases/$REL/release.json)
+git worktree add ../src $SRC
+grep -h 'image:' deploy/out/$REL-*-prod/*.yaml | sort -u
+```
+
+Two checkouts serve two purposes. `../src` holds the release's source commit, which the image was built from. Its Go source, patch, profile and `cudahome.links` are the build inputs. The `vgain-private-compute` checkout holds the commit that recorded the release. Run the check tools (`image/*_check.py`, `image/fetch_wheels.py`) and `deploy/deploy.sh` from here, and the commands below assume this directory. A release is recorded after it is deployed, so `$SRC` is an earlier commit.
+
+Take the image the release built, then copy files out of it without running it:
+
+```sh
+IMG=<the image@sha256:… from above>
+docker pull "$IMG" && C=$(docker create "$IMG")
+docker cp $C:/opt/vpc/SOURCE_COMMIT - | tar -xO       # equals $SRC
+docker cp $C:/opt/vpc/RELEASE - | tar -xO             # equals $REL
+```
+
+## Step 2. Rebuild the Go Programs
+
+Each image holds one program built from the source: `vpc-term` in a replica, `vpc-broker` in a broker, and `vpc-trustee` in the Trustee enclave.
+
+```sh
+P=vpc-term                                            # or vpc-broker, vpc-trustee
+(cd ../src && GOTOOLCHAIN=go1.26.5 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o /tmp/$P ./cmd/$P)
+docker cp $C:/opt/vpc/bin/$P - | tar -xO > /tmp/$P.image
+cmp /tmp/$P /tmp/$P.image && echo "byte for byte"
+GOTOOLCHAIN=go1.26.5 go version -m /tmp/$P.image | head -3   # go1.26.5, and the module versions
+```
+
+The build flags remove everything that depends on the machine, the path or the time: `-trimpath` drops paths, `-buildvcs=false` drops the git state, and `-buildid=` drops the build ID. The modules are fixed by `go.sum`.
+
+## Step 3. Check the Replica's Python Packages
+
+The replica runs vLLM in a Python virtual environment. Every package in it was installed from a published wheel. One local change sits on top: `image/vllm-cc-fixes.patch`, which you can read in the repository.
+
+Copy the packages and the interpreter out of the image. Then fetch, for each package, the published wheel its `WHEEL` file names, and compare every file:
+
+```sh
+SP=/home/ubuntu/qwen38-bench/venv/lib/python3.12/site-packages
+PY=/home/ubuntu/.local/share/uv/python/cpython-3.12.14-linux-x86_64-gnu
+docker cp $C:$SP - | tar -x -C /tmp                   # → /tmp/site-packages
+docker cp $C:$PY - | tar -x -C /tmp                   # → /tmp/cpython-3.12.14-linux-x86_64-gnu
+python3 -I image/fetch_wheels.py /tmp/site-packages /tmp/wheels \
+  --extra-index https://download.pytorch.org/whl/cu132/ \
+  --index vllm=https://wheels.vllm.ai/95be27ae635bd56b1a954ecc6697d2eee6eb2161/vllm/ > /tmp/wheels.list
+diff <(grep -v '^#' releases/$REL/wheels.list) /tmp/wheels.list && echo "same wheels"
+python3 -I image/wheel_check.py check /tmp/site-packages /tmp/wheels
+```
+
+The venv was installed with the PyTorch index ahead of PyPI, so some packages come from there. One of them, triton 3.8.0, is a different file from PyPI's under the same name. `fetch_wheels.py` checks each download against the digest its index publishes. When two indexes publish different files, it keeps the one whose own file list agrees with the installed one. vLLM's per-commit index publishes no digest, so `wheels.list` records the digest of the file we downloaded. `wheel_check.py` must print exactly these three lines:
+
+```
+MOD vllm vllm/v1/conf_compute_utils.py
+MOD vllm vllm/v1/kv_offload/cpu/gpu_worker.py
+MOD vllm vllm/v1/kv_offload/cpu/spec.py
+```
+
+Those three are the wheel's files with the patch applied:
+
+```sh
+S=$(cd ../src && pwd)
+F="vllm/v1/conf_compute_utils.py vllm/v1/kv_offload/cpu/gpu_worker.py vllm/v1/kv_offload/cpu/spec.py"
+mkdir /tmp/p
+python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall("/tmp/p", sys.argv[2:])' /tmp/wheels/vllm-*.whl $F
+(cd /tmp/p/vllm && patch -p0 < $S/image/vllm-cc-fixes.patch)
+for f in $F; do cmp /tmp/p/$f /tmp/site-packages/$f && echo "same $f"; done
+```
+
+Python runs bytecode from `__pycache__` instead of the source when the bytecode's header says it is current. The header does not prove which code is inside, so compile each source again with the image's own interpreter and compare:
+
+```sh
+/tmp/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12 -I image/pyc_check.py \
+  /tmp/site-packages /tmp/cpython-3.12.14-linux-x86_64-gnu/lib/python3.12   # "… bytecode files checked, 0 problems"
+```
+
+## Step 4. Check the Rest of the Replica Image
+
+**Interpreter.** It is python-build-standalone release `20260814`, CPython 3.12.14, `install_only_stripped`, as uv installs it. Compare the copy from Step 3 with the published archive:
+
+```sh
+PBS=https://github.com/astral-sh/python-build-standalone/releases/download/20260814
+T=cpython-3.12.14+20260814-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+curl -sSfL -o /tmp/$T "$PBS/$T"
+curl -sSfL "$PBS/SHA256SUMS" | grep " $T\$" | (cd /tmp && sha256sum -c)
+python3 -I image/tar_check.py /tmp/$T python /tmp/cpython-3.12.14-linux-x86_64-gnu
+```
+
+Expect these six differences, all made at install time:
+
+- `lib/python3.12/_sysconfigdata__linux_x86_64-linux-gnu.py`: uv rewrites the build paths to the install path and the compiler names (`clang` → `cc`).
+- `BUILD` and `lib/python3.12/EXTERNALLY-MANAGED`: uv adds them.
+- `lib/python3.12/encodings/__pycache__/{__init__,aliases,utf_8}.cpython-312.pyc`: Python rewrote them on its first start. `pyc_check.py` checked them in Step 3.
+
+**Base and OS packages.** The base is `ubuntu:noble-20260917@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55` (`image/build-release.sh`), so the image's first layer is Ubuntu's own. The Dockerfile then installs `cryptsetup-bin dmsetup gcc g++ libc6-dev ca-certificates` from Ubuntu's signed archive, and records every installed version in `/opt/vpc/PACKAGES`:
+
+```sh
+docker image inspect ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55 --format '{{index .RootFS.Layers 0}}'
+docker image inspect "$IMG" --format '{{index .RootFS.Layers 0}}'      # the same layer
+docker cp $C:/opt/vpc/PACKAGES - | tar -xO
+docker run --rm --network none --entrypoint dpkg "$IMG" --verify \
+  | grep -vE '^missing +(/usr/share/(man|doc|locale)/|/var/(cache|lib|log)/apt)'   # prints nothing
+```
+
+`dpkg --verify` prints a line with `5` in its third column for any file whose content differs from the package's checksum, and there is none. The only lines it prints are `missing` ones, which the filter drops. Those are files the Ubuntu base image never installs (its `/etc/dpkg/dpkg.cfg.d/excludes` drops man pages, documentation and translations) and the apt cache directories the Dockerfile empties.
+
+**CUDA home.** `/opt/vpc/cudahome` holds only symlinks into the venv's NVIDIA wheels, and `image/cudahome.links` lists them:
+
+```sh
+docker cp $C:/opt/vpc/cudahome - | tar -tv | awk '$1 ~ /^l/ {print $6, $8}' | sed 's|^cudahome/||' | sort | diff - <(sort $S/image/cudahome.links)
+```
+
+**Serving profile and helpers.** `/opt/vpc/profile`, `/opt/vpc/entrypoint.sh` and `/opt/vpc/gpu_evidence.py` are copies of the source's `image/profile/`, `image/entrypoint.sh` and `image/gpu_evidence.py`:
+
+```sh
+docker cp $C:/opt/vpc/profile - | tar -x -C /tmp && diff -r /tmp/profile $S/image/profile
+for f in entrypoint.sh gpu_evidence.py; do docker cp $C:/opt/vpc/$f - | tar -xO | cmp - $S/image/$f; done
+```
+
+## Step 5. Check Trustee's Attestation Service
+
+The Trustee enclave runs two containers: our `vpc-trustee` front (Step 2) and CoCo's gRPC Attestation Service, `ghcr.io/confidential-containers/staged-images/coco-as-grpc@sha256:3a656ce005fffbe702ab2d857845f46bacda4fa0024d3911dad93b66db864900`. CoCo publishes that image under the commit of Trustee's `v0.23.0` tag:
+
+```sh
+git ls-remote https://github.com/confidential-containers/trustee 'refs/tags/v0.23.0^{}'   # 564a3ba51eaedd4734e88e1883a905dd780ee45b
+docker buildx imagetools inspect ghcr.io/confidential-containers/staged-images/coco-as-grpc:564a3ba51eaedd4734e88e1883a905dd780ee45b | grep Digest
+```
+
+## Step 6. Regenerate the Policy, the Initdata and MRCONFIGID
+
+`deploy/deploy.sh --dry` builds the workload from an image digest and stops before applying it. Kata's `genpolicy` reads each image's layers from the registry to write the agent policy. Run it in the `vgain-private-compute` checkout, whose commit recorded the release and its deploy files:
+
+```sh
+export KATA_TOOLS=<unpacked Kata tools>/opt/kata
+deploy/deploy.sh "$IMG" $REL --dry                                          # replica
+deploy/deploy.sh --trustee "$IMG" $REL --dry                                # Trustee
+deploy/deploy.sh --broker "$IMG" $REL releases/$REL/accept.json releases/$REL/trustee-accept.json --prod --dry
+git diff --stat -- deploy/out/                         # no difference from the committed deploy files
+sha384sum deploy/out/$REL-*-prod/initdata.measured.toml
+```
+
+The SHA-384 equals `td.mr_config_id` in `releases/$REL/release.json`, the signed manifest's MRCONFIGID, and the MRCONFIGID in the quote ([VERIFY.md Step 4](VERIFY.md#step-4-check-the-tdx-quote-with-googles-go-tdx-guest)). `initdata.measured.toml` holds the whole agent policy as text: no exec into the containers, no log streaming, and each container's image by digest and its layers.
+
+`deploy/out/layers-cache.json` only saves genpolicy from reading layers again; it records each layer's users and groups. Replace its content with `[]` (an empty list) and the output is the same.
+
+## Known Limits
+
+- **Image digests are not byte-reproducible.** Docker's builder records file times and a creation time, so a rebuilt image gets another digest. That is why Steps 2–5 check the content of the image *at the digest the policy pins*, rather than rebuilding the digest.
+- **The replica's compiled-kernel cache** (`/opt/vpc/cache`, about 344 MB) is copied from a run of the same release in the debug twin, so the replica does not compile GPU kernels at every start. Those kernels are compiled for this GPU and are not rebuilt from source here. They run inside the measured image like the rest of it.
+- **MRTD and RTMR0–2 are read from quotes, not recomputed.** They are fixed by Kata 4.4.0's TD firmware, guest kernel and kernel command line, and are the same for every release of a kind. Recomputing them from Kata's published artifacts is not part of this procedure yet.
+- **OS packages are checked with `dpkg --verify`**, which compares each file with the checksums the package lists. It does not compare the files with the `.deb`s in Ubuntu's archive.
+- **The venv's own files** (`pyvenv.cfg`, the `bin/` scripts uv wrote) are not compared with anything. They are short text files to read.
+
+## Results
+
+The whole procedure was first run on 3 Dec 2026, on releases built before this repository was published. Those releases came from the code's private history, so their source commits are not here and they are not listed. Results for each public release are added to this section, starting with the first one.

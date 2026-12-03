@@ -1,0 +1,4 @@
+[
+  {"op": "replace", "path": "/request_defaults/ExecProcessRequest/regex", "value": [".*"]},
+  {"op": "replace", "path": "/request_defaults/ReadStreamRequest", "value": true}
+]

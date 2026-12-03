@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>New API Key · VGAIN Private Compute</title>
+<link rel="stylesheet" href="/static/site.css">
+<script src="/static/keys-new.js" defer></script>
+</head>
+<body>
+<header class="top"><span class="brand">VGAIN Private Compute</span><span class="pill">Enclave Page</span></header>
+<main class="wrap">
+  <h1>New API Key</h1>
+  <p class="muted">This page is served from inside the enclave. Your key is made here, in your browser. Nothing on this page can send it anywhere: the page is not allowed to make any network request. Only the key's fingerprint (SHA-256) goes to the console.</p>
+
+  <section class="card" id="make">
+    <h2>Your Key</h2>
+    <div class="key mono" id="key" aria-live="polite">Making a key…</div>
+    <div class="row">
+      <button class="btn ghost" id="copy" type="button" disabled>Copy Key</button>
+      <span class="muted" id="copied" role="status"></span>
+    </div>
+    <p class="muted">This is the only time the key is shown. We never see it and cannot show it again. If you lose it, make a new one.</p>
+    <label class="check"><input type="checkbox" id="saved"> I have saved this key somewhere safe.</label>
+    <div class="row"><button class="btn" id="register" type="button" disabled>Register This Key</button></div>
+  </section>
+
+  <section class="card" id="manual" hidden>
+    <h2>Register By Hand</h2>
+    <p class="muted">This page was not opened from the console, so it can't hand the fingerprint over. Paste these two values into the console's New Key form.</p>
+    <p><strong>Fingerprint (SHA-256)</strong></p>
+    <div class="key mono" id="fp"></div>
+    <p><strong>Label</strong></p>
+    <div class="key mono" id="label"></div>
+  </section>
+
+  <section class="card" id="done" hidden>
+    <h2 class="ok">Key Registered</h2>
+    <p>The console has the key's fingerprint. You can close this window.</p>
+  </section>
+
+  <p class="err" id="error" role="alert" hidden></p>
+</main>
+</body>
+</html>

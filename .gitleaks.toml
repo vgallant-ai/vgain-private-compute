@@ -1,0 +1,8 @@
+# gitleaks: the default rules, and one allowance.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "VPC_KEYLIST_PUB is the key-list signer's public key, measured into every replica's initdata; the private key is never in this repository"
+regexTarget = "match"
+regexes = ['''VPC_KEYLIST_PUB=''']

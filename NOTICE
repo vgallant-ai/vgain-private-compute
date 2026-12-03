@@ -1,0 +1,23 @@
+VGAIN Private Compute
+Copyright (c) 2026 V Gallant Sdn Bhd (202401039073)
+
+This repository includes material from third parties. Each item stays under
+its own license; LICENSE section 4 does not restrict it.
+
+* internal/trustee/aspb/attestation.pb.go, attestation_grpc.pb.go
+  Generated from attestation.proto of Confidential Containers Trustee
+  (https://github.com/confidential-containers/trustee), Apache License 2.0.
+
+* image/vllm-cc-fixes.patch
+  A change to vLLM (https://github.com/vllm-project/vllm). Its context lines
+  are vLLM's, Apache License 2.0.
+
+* internal/nras/certs/*.der
+  NVIDIA's published GPU attestation signing certificates.
+
+* cmd/vpc-broker/roots/*.pem
+  Let's Encrypt's published staging root certificates.
+
+Go modules named in go.mod and tools/go.mod, the Python packages a release
+lists in releases/<release>/wheels.list, and the container images the deploy
+files pin are not part of this repository and are under their own licenses.

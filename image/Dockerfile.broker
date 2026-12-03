@@ -1,0 +1,9 @@
+# VGAIN Private Compute certificate broker (CPU-only enclave). One static Go
+# binary on distroless static (CA certificates and /etc/passwd only, no
+# shell). Built by build-broker.sh and deployed by digest only: the agent
+# policy pins the digest and initdata measures the policy.
+ARG BASE
+FROM ${BASE}
+COPY rootfs/ /
+USER 65532:65532
+ENTRYPOINT ["/opt/vpc/bin/vpc-broker"]

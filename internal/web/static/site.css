@@ -1,0 +1,56 @@
+/* VGAIN Private Compute enclave pages. Same look as the console: paper and
+   navy ink, one orange accent, square 2px controls. System fonts only: these
+   pages load nothing from anywhere but this enclave. */
+:root{
+  --paper:#f7f8fa;--paper-2:#eceff4;--ink:#131e2a;--ink-2:#24344f;--muted:#55627a;--rule:#d5dbe5;
+  --accent:#fd5000;--accent-ink:#b83a00;--ok:#3f6212;--danger:#a4161a;--card:#fff;--code:#0b1529;--code-ink:#e8edf5;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --paper:#0e1622;--paper-2:#172233;--ink:#e8edf5;--ink-2:#c9d3e3;--muted:#93a1b8;--rule:#2a3a52;
+  --accent:#ff6a1f;--accent-ink:#ff8a4c;--ok:#a3d977;--danger:#ff7b7f;--card:#131d2c;--code:#060c16;--code-ink:#e8edf5;
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+a{color:var(--ink)}a:hover{color:var(--accent-ink)}
+:focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
+h1{margin:0;font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
+h2{margin:0;font-size:17px;font-weight:600}
+p{margin:0}
+.mono,code,textarea.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 20px;min-height:56px;border-bottom:2px solid var(--accent)}
+.brand{font-weight:600;font-size:17px;letter-spacing:-.01em}
+.pill{font:500 11px ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;border:1px solid var(--accent);color:var(--accent-ink);padding:3px 8px;border-radius:2px}
+.wrap{width:100%;max-width:760px;margin:0 auto;padding:28px 16px 48px;display:flex;flex-direction:column;gap:20px}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:2px;padding:20px;display:flex;flex-direction:column;gap:14px}
+.muted{color:var(--muted);font-size:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border:1px solid var(--ink);background:var(--ink);color:var(--paper);font:600 14px system-ui,sans-serif;border-radius:2px;cursor:pointer}
+.btn:hover{background:var(--ink-2)}
+.btn.ghost{background:transparent;color:var(--ink)}
+.btn.ghost:hover{background:var(--paper-2)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.key{background:var(--code);color:var(--code-ink);padding:14px;border-radius:2px;word-break:break-all;font-size:14px;user-select:all}
+label{font-weight:500;font-size:14px}
+input[type=password],input[type=text],input[type=number],textarea,select{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--rule);background:var(--card);color:var(--ink);border-radius:2px;font:inherit}
+textarea{resize:vertical}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400}
+.check input{margin-top:4px;width:18px;height:18px}
+.ok{color:var(--ok);font-weight:500}
+.err{color:var(--danger);font-weight:500}
+[hidden]{display:none!important}
+
+/* playground */
+.play{max-width:980px}
+.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.log{display:flex;flex-direction:column;gap:12px;min-height:200px}
+.msg{border:1px solid var(--rule);border-radius:2px;padding:12px 14px;background:var(--card);white-space:pre-wrap;word-wrap:break-word}
+.msg.user{background:var(--paper-2)}
+.msg .who{font:500 11px ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.msg details{margin-bottom:8px;color:var(--muted);font-size:14px}
+.compose{display:flex;flex-direction:column;gap:10px;position:sticky;bottom:0;background:var(--paper);padding:12px 0}
+.meta{font:12px ui-monospace,Menlo,monospace;color:var(--muted)}
+.tickrow{margin-top:28px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
