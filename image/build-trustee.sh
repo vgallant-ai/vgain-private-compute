@@ -11,6 +11,8 @@ BASE=${BASE:-gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7
 export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/bin:/usr/local/go/bin:$PATH
 cd "$REPO"
 [ -z "$(git status --porcelain -- cmd internal go.mod go.sum)" ] || { echo "commit the source first"; exit 1; }
+# No known vulnerability the code can reach (Go vulnerability database).
+"$HERE/vulncheck.sh" ./cmd/vpc-trustee
 R=$OUT/rootfs; rm -rf "$OUT"; mkdir -p "$R/opt/vpc/bin"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "$R/opt/vpc/bin/vpc-trustee" ./cmd/vpc-trustee
 git rev-parse HEAD > "$R/opt/vpc/SOURCE_COMMIT"

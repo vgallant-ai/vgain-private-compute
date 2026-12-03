@@ -44,6 +44,8 @@ cp "$PROFILE/serve.sh" "$PROFILE/v4v.py" "$R/opt/vpc/profile/"
 cp "$PROFILE"/site/*.py "$R/opt/vpc/profile/site/"
 mkdir -p "$R/opt/vpc/cudahome/lib64"            # CUDA_HOME for JIT: symlinks into the venv's NVIDIA wheels
 while read -r link target; do ln -s "$target" "$R/opt/vpc/cudahome/$link"; done < "$HERE/cudahome.links"
+# No known vulnerability the code can reach (Go vulnerability database).
+(cd "$REPO" && "$HERE/vulncheck.sh" ./cmd/vpc-term)
 (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "$R/opt/vpc/bin/vpc-term" ./cmd/vpc-term)
 sha256sum "$R/opt/vpc/bin/vpc-term" | tee "$OUT/BINARY.sha256"
 cp "$HERE/gpu_evidence.py" "$HERE/entrypoint.sh" "$R/opt/vpc/"
