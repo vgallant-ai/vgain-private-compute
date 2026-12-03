@@ -17,7 +17,7 @@
 //
 //     vpc-caa -brokers <broker-ip>:8443,<broker-ip>:8443 -mrconfigid <hex>
 //     print the verified statements and the CAA set
-//     CF_API_TOKEN=… vpc-caa … -apply [-a 110.159.12.41]
+//     CF_API_TOKEN=… vpc-caa … -apply [-a 203.0.113.10]
 //     write the CAA set (new records first, then remove the rest) and,
 //     with -a, DNS-only A records for the API name and each slot name
 package main

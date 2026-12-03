@@ -231,6 +231,12 @@ def trustee(image, release):
 DOMAIN = "api.private.vgallant.ai"
 LE_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory"
 LE_PROD = "https://acme-v02.api.letsencrypt.org/directory"
+# Google Trust Services, the fallback CA. Its EAB keys (one per broker, each
+# binds one account) come from the optional Secret vpc-broker-eab, keys
+# b0.json and b1.json: a secret, so not measured. Without them the brokers use
+# Let's Encrypt alone.
+GOOGLE_TEST = "https://dv.acme-v02.test-api.pki.goog/directory"
+GOOGLE_PROD = "https://dv.acme-v02.api.pki.goog/directory"
 
 def brokers(image, release, accept, trustee_accept, slot_names, prod):
     """Two CPU-only enclaves (kata-qemu-tdx). Everything they trust is a
@@ -248,6 +254,8 @@ def brokers(image, release, accept, trustee_accept, slot_names, prod):
            {"name": "VPC_SLOTS", "value": slot_names},
            {"name": "VPC_ACCEPT", "value": json.dumps(acc, separators=(",", ":"), sort_keys=True)},
            {"name": "VPC_ACME_DIRECTORY", "value": LE_PROD if prod else LE_STAGING},
+           {"name": "VPC_ACME_FALLBACK_DIRECTORY", "value": GOOGLE_PROD if prod else GOOGLE_TEST},
+           {"name": "VPC_ACME_FALLBACK_EAB_DIR", "value": "/run/vpc/eab"},
            {"name": "VPC_ACME_EMAIL", "value": "security@vgallant.ai"},
            {"name": "VPC_VALKEY", "value": "valkey.vpc.svc.cluster.local:6379"},
            {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"},
@@ -274,6 +282,8 @@ def brokers(image, release, accept, trustee_accept, slot_names, prod):
                                     "ports": [{"name": "api", "containerPort": 8443},
                                               {"name": "alpn", "containerPort": 8444}],
                                     "volumeMounts": [{"name": "valkey-auth", "mountPath": "/run/vpc/valkey",
+                                                      "readOnly": True},
+                                                     {"name": "acme-eab", "mountPath": "/run/vpc/eab",
                                                       "readOnly": True}],
                                     "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/healthz",
                                                                    "port": 8443},
@@ -281,7 +291,8 @@ def brokers(image, release, accept, trustee_accept, slot_names, prod):
                                     "resources": {"requests": {"cpu": "250m", "memory": "512Mi"},
                                                   "limits": {"cpu": "2", "memory": "512Mi"}}}],
                     "volumes": [{"name": "valkey-auth", "secret": {"secretName": "valkey-auth",
-                                                                    "items": [{"key": "password", "path": "password"}]}}]}}
+                                                                    "items": [{"key": "password", "path": "password"}]}},
+                                {"name": "acme-eab", "secret": {"secretName": "vpc-broker-eab", "optional": True}}]}}
     return [
         {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "vpc-broker", "namespace": NS},
          "spec": {"clusterIP": "None", "selector": lbl, "publishNotReadyAddresses": True,

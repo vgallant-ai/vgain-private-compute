@@ -42,6 +42,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -126,16 +127,29 @@ func load() (*config, error) {
 		}
 		c.ValkeyPassword = strings.TrimSpace(string(b))
 	}
-	if f := os.Getenv("VPC_ACME_FALLBACK_EAB_FILE"); f != "" && c.Fallback != "" {
-		b, err := os.ReadFile(f)
-		if err == nil {
-			var e struct{ KID, HMAC string }
-			if json.Unmarshal(b, &e) == nil && e.KID != "" && e.HMAC != "" {
-				c.FallbackEAB = &issue.EAB{KID: e.KID, HMAC: e.HMAC}
-			}
-		}
+	if d := os.Getenv("VPC_ACME_FALLBACK_EAB_DIR"); d != "" && c.Fallback != "" {
+		c.FallbackEAB = readEAB(filepath.Join(d, c.Name+".json"))
 	}
 	return c, nil
+}
+
+// readEAB reads this broker's Google EAB key, as `gcloud publicca
+// external-account-keys create --format=json` prints it. Each broker has its
+// own file (b0.json, b1.json), because a key binds one account only. No file
+// means no fallback CA.
+func readEAB(path string) *issue.EAB {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var e struct {
+		KeyID  string `json:"keyId"`
+		MacKey string `json:"b64MacKey"`
+	}
+	if json.Unmarshal(b, &e) != nil || e.KeyID == "" || e.MacKey == "" {
+		return nil
+	}
+	return &issue.EAB{KID: e.KeyID, HMAC: e.MacKey}
 }
 
 type broker struct {
@@ -284,7 +298,14 @@ func run(log *slog.Logger) error {
 	return nil
 }
 
-// register makes the ACME accounts, retrying until the CA answers.
+// fallbackTries bounds the fallback CA's registration. Google's EAB key binds
+// one account only, so a restarted broker holding a used key can never
+// register; the broker then serves with the primary CA alone (/healthz shows
+// one account) until it is started with a fresh key.
+const fallbackTries = 5
+
+// register makes the ACME accounts: the primary, retrying until its CA
+// answers, then the fallback, if configured, for at most fallbackTries tries.
 func (b *broker) register(ctx context.Context) error {
 	dirs := []struct {
 		url string
@@ -296,13 +317,17 @@ func (b *broker) register(ctx context.Context) error {
 			eab *issue.EAB
 		}{b.cfg.Fallback, b.cfg.FallbackEAB})
 	}
-	for _, d := range dirs {
+	for i, d := range dirs {
 		wait := 10 * time.Second
-		for {
+		for try := 1; ; try++ {
 			a, err := issue.NewAccount(ctx, d.url, b.cfg.Email, d.eab, b.alpn, nil)
 			if err == nil {
 				b.accounts = append(b.accounts, a)
 				b.log.Info("acme account registered in enclave", "directory", a.Directory, "account", a.URL, "jwk_thumbprint", a.Thumbprint)
+				break
+			}
+			if i > 0 && try >= fallbackTries {
+				b.log.Error("fallback acme registration given up: serving with the primary CA only", "directory", d.url, "tries", try, "err", err)
 				break
 			}
 			b.log.Warn("acme registration failed", "directory", d.url, "err", err)
