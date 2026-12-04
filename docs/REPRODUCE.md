@@ -159,11 +159,13 @@ for f in entrypoint.sh gpu_evidence.py; do docker cp $C:/opt/vpc/$f - | tar -xO 
 
 ## Step 5. Check Trustee's Attestation Service
 
-The Trustee enclave runs two containers: our `vpc-trustee` front (Step 2) and CoCo's gRPC Attestation Service, `ghcr.io/confidential-containers/staged-images/coco-as-grpc@sha256:3a656ce005fffbe702ab2d857845f46bacda4fa0024d3911dad93b66db864900`. CoCo publishes that image under the commit of Trustee's `v0.23.0` tag:
+The Trustee enclave runs two containers: our `vpc-trustee` front (Step 2) and CoCo's gRPC Attestation Service, `ghcr.io/confidential-containers/staged-images/coco-as-grpc@sha256:3a656ce005fffbe702ab2d857845f46bacda4fa0024d3911dad93b66db864900`. CoCo publishes that image under the commit of Trustee's `v0.23.0` tag. It is a lightweight tag, so `git ls-remote` shows the commit itself:
 
 ```sh
-git ls-remote https://github.com/confidential-containers/trustee 'refs/tags/v0.23.0^{}'   # 564a3ba51eaedd4734e88e1883a905dd780ee45b
+git ls-remote https://github.com/confidential-containers/trustee refs/tags/v0.23.0     # 564a3ba51eaedd4734e88e1883a905dd780ee45b
 docker buildx imagetools inspect ghcr.io/confidential-containers/staged-images/coco-as-grpc:564a3ba51eaedd4734e88e1883a905dd780ee45b | grep Digest
+# or, without buildx: the SHA-256 of the manifest is the digest
+skopeo inspect --raw docker://ghcr.io/confidential-containers/staged-images/coco-as-grpc:564a3ba51eaedd4734e88e1883a905dd780ee45b | sha256sum
 ```
 
 ## Step 6. Regenerate the Policy, the Initdata and MRCONFIGID
@@ -194,3 +196,19 @@ The SHA-384 equals `td.mr_config_id` in `releases/$REL/release.json`, the signed
 ## Results
 
 The whole procedure was first run on 3 Dec 2026, on releases built before this repository was published. Those releases came from the code's private history, so their source commits are not here and they are not listed. Results for each public release are added to this section, starting with the first one.
+
+### 4 Dec 2026: the Three Releases Then Live
+
+Run on 4 Dec 2026 from a fresh clone, with Go 1.27.4 and the Kata 4.4.0 tools named above, on the three releases serving at the time.
+
+| Release | Source | Step 2 program (SHA-256 of the rebuild) | MRCONFIGID (Step 6) |
+|---|---|---|---|
+| Replica `vpc-2026.12.04-1` | `d02a69df2628` | `vpc-term` `beb88e6a527c9ad4…`, byte for byte | `bf62b82aeee331e0…` |
+| Broker `vpcb-2026.12.04-1` | `d02a69df2628` | `vpc-broker` `01a100b1e48582c7…`, byte for byte | `27fff3d5c0fbccc3…` |
+| Trustee `vpct-2026.12.03-4` | `3b66d339ea23` | `vpc-trustee` `34f760232f0b099e…`, byte for byte | `1687d2ae7d4686cf…` |
+
+- **Step 1.** Each image's `SOURCE_COMMIT` and `RELEASE` equal the release record.
+- **Step 3 (replica).** `fetch_wheels.py` fetched 199 wheels (4.2 GB), and the list equals `releases/vpc-2026.12.04-1/wheels.list`. `wheel_check.py` printed exactly the three `MOD` lines, and each of the three files equals the wheel's file with `vllm-cc-fixes.patch` applied. `pyc_check.py`: 29,135 bytecode files checked, 0 problems.
+- **Step 4 (replica).** The interpreter archive passed `SHA256SUMS` and showed exactly the six differences listed. The image's first layer is the Ubuntu base layer. `dpkg --verify` printed nothing after the filter. The 46 CUDA home links, the serving profile, `entrypoint.sh` and `gpu_evidence.py` equal the source.
+- **Step 5.** Trustee's `v0.23.0` tag is commit `564a3ba51eae…`, and CoCo's image under that commit has the pinned digest `3a656ce005ff…`. This run found that the tag is a lightweight one, which the `^{}` form in an earlier version of this page did not show; the commands above are corrected.
+- **Step 6.** The three dry runs left `deploy/out/` unchanged, and each `initdata.measured.toml` hashes to the MRCONFIGID in its release record, which is the MRCONFIGID in the live quotes.
