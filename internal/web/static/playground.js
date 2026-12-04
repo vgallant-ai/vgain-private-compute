@@ -4,6 +4,8 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
+  // Name the host this page came from (text only: Trusted Types).
+  if ($("host") && location.host) $("host").textContent = location.host;
   const msgs = [];
   let ctl = null;
 
@@ -35,7 +37,7 @@
     addText(bubble("user"), text);
 
     const body = {
-      model: $("model").value,
+      model: $("model").textContent.trim(),
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: Math.max(16, Math.min(32768, parseInt($("maxtok").value, 10) || 2048)),

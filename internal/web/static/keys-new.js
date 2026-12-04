@@ -6,6 +6,8 @@
 (() => {
   const CONSOLE = "https://console.vgallant.ai";
   const $ = (id) => document.getElementById(id);
+  // Name the host this page came from (text only: Trusted Types).
+  if ($("host") && location.host) $("host").textContent = location.host;
   const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
   let key = "", fp = "";
