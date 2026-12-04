@@ -88,6 +88,9 @@ def slots(image, release, pub, twin):
            {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"}]
     if twin:
         env.append({"name": "VPC_SLOT", "value": "t00"})
+        # the twin may be certified by staging brokers (production replicas
+        # take only the public roots, vpc-term's default)
+        env.append({"name": "VPC_CA_ROOTS", "value": "public,staging"})
     for n, (_, _, root, off) in DISKS.items():
         env += [{"name": f"VPC_{n.upper()}_ROOTHASH", "value": root},
                 {"name": f"VPC_{n.upper()}_HASHOFFSET", "value": str(off)}]
@@ -361,12 +364,14 @@ backend brokers_alpn
     server b0 vpc-broker-0.vpc-broker.{SVC}:8444
     server b1 vpc-broker-1.vpc-broker.{SVC}:8444
 
-# api.*: any slot whose engine is ready; the enclave passes a request home.
+# api.*: any slot whose engine is ready and which serves a CA-issued
+# certificate (an uncertified slot would only fail clients' TLS checks); the
+# enclave passes a request home. /healthz keys come sorted.
 backend slots
     balance leastconn
     option httpchk
     http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host {DOMAIN}
-    http-check expect string '"engine_ready":true'
+    http-check expect rstring '"ca_signed":true.*"engine_ready":true'
     default-server check check-ssl check-sni {DOMAIN} verify none resolvers k8s init-addr none inter 5s fall 2 rise 2
     server r00 vpc-slot-0.vpc-slot.{SVC}:8443
     server r01 vpc-slot-1.vpc-slot.{SVC}:8443

@@ -44,7 +44,7 @@ func TestConsoleGolden(t *testing.T) {
 		t.Fatalf("testdata/vpc-keylist-v1.golden is not the console's file (SHA-256 %x)", sum)
 	}
 	at := time.Date(2026, 12, 3, 0, 30, 0, 0, time.UTC)
-	s := NewStore(goldenPub())
+	s := NewStore(goldenPub(), time.Time{})
 	s.now = func() time.Time { return at }
 	if ok, err := s.Install(raw); !ok || err != nil {
 		t.Fatalf("install: %v %v", ok, err)

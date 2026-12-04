@@ -21,7 +21,9 @@
 // Rollback rule (the TUF / Uptane metadata rule): an enclave never accepts a
 // list with a lower version than the one it holds, nor one past its expiry,
 // so a revoked key cannot come back through an old list. A restarted enclave
-// holds no version; the expiry bounds how old a list it can then be fed.
+// holds no version, so it also refuses any list issued before a floor it is
+// given at start (its start time less a small clock allowance): an old list
+// kept from before a revocation cannot be replayed into it.
 package keylist
 
 import (
@@ -131,8 +133,9 @@ const (
 )
 
 type Store struct {
-	pub ed25519.PublicKey
-	now func() time.Time
+	pub       ed25519.PublicKey
+	now       func() time.Time
+	notBefore time.Time // lists issued earlier are refused
 
 	mu     sync.RWMutex
 	body   *Body
@@ -140,8 +143,10 @@ type Store struct {
 	idx    map[string]Entry
 }
 
-func NewStore(pub ed25519.PublicKey) *Store {
-	return &Store{pub: pub, now: time.Now}
+// NewStore makes an empty store. Lists issued before notBefore are refused
+// (zero: no floor).
+func NewStore(pub ed25519.PublicKey, notBefore time.Time) *Store {
+	return &Store{pub: pub, now: time.Now, notBefore: notBefore}
 }
 
 // Install verifies a signed list and makes it current. It returns
@@ -153,6 +158,9 @@ func (s *Store) Install(raw []byte) (installed bool, err error) {
 	}
 	if !s.now().Before(b.ExpiresAt) {
 		return false, ErrExpired
+	}
+	if b.IssuedAt.Before(s.notBefore) {
+		return false, fmt.Errorf("%w (issued %s, before this enclave started)", ErrRollback, b.IssuedAt.UTC().Format(time.RFC3339))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

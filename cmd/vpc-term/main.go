@@ -38,6 +38,7 @@ import (
 	"github.com/google/go-tdx-guest/verify/trust"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/vgallant-ai/vgain-private-compute/internal/appraise"
 	"github.com/vgallant-ai/vgain-private-compute/internal/clockcheck"
 	"github.com/vgallant-ai/vgain-private-compute/internal/evidence"
 	"github.com/vgallant-ai/vgain-private-compute/internal/gpuline"
@@ -47,11 +48,16 @@ import (
 	"github.com/vgallant-ai/vgain-private-compute/internal/limits"
 	"github.com/vgallant-ai/vgain-private-compute/internal/logsink"
 	"github.com/vgallant-ai/vgain-private-compute/internal/proxy"
-	"github.com/vgallant-ai/vgain-private-compute/internal/tdxq"
 	"github.com/vgallant-ai/vgain-private-compute/internal/tlsid"
 	"github.com/vgallant-ai/vgain-private-compute/internal/upstream"
 	"github.com/vgallant-ai/vgain-private-compute/internal/web"
 )
+
+// keylistSkew is how much older than this process a key list may be. The
+// console signs a fresh list every minute, so after a restart only lists
+// issued since about the start are taken: an older list (perhaps from
+// before a key was revoked) cannot be replayed into a fresh enclave.
+const keylistSkew = 2 * time.Minute
 
 const (
 	keylistKey  = "vpc:keylist"
@@ -155,7 +161,7 @@ type server struct {
 	fwd     atomic.Pointer[home.Forwarder]
 	ready   atomic.Bool
 	usage   chan proxy.Row
-	anonRL  *bucket
+	anonRL  *buckets // keyless callers, per source address
 	keyRL   sync.Map // subscription → *bucket
 	release map[string]any
 }
@@ -182,6 +188,12 @@ func main() {
 		log.Error("tls key", "err", err)
 		os.Exit(1)
 	}
+	// Only chains from these CA roots are installed (VPC_CA_ROOTS: "public",
+	// or "public,staging" for test deployments; measured with the spec).
+	if id.Roots, err = tlsid.Roots(os.Getenv("VPC_CA_ROOTS")); err != nil {
+		log.Error("ca roots", "err", err)
+		os.Exit(2)
+	}
 	k := id.SPKIHash()
 	log.Info("tls key made in enclave memory", "spki_sha256", hex.EncodeToString(k[:]), "names", names, "slot", cfg.Slot)
 
@@ -191,10 +203,10 @@ func main() {
 	pubHash := sha256.Sum256(cfg.KeylistPub)
 	s := &server{
 		cfg: cfg, log: log, id: id, rdb: rdb,
-		keys:   keylist.NewStore(cfg.KeylistPub),
+		keys:   keylist.NewStore(cfg.KeylistPub, time.Now().Add(-keylistSkew)),
 		src:    &evidence.Source{AAURL: cfg.AA, GPUHelper: cfg.GPUHelper, HC: &http.Client{Timeout: 60 * time.Second}},
 		usage:  make(chan proxy.Row, 4096),
-		anonRL: newBucket(2, 20),
+		anonRL: &buckets{rate: 2, burst: 20, max: 4096},
 		release: map[string]any{
 			"name":                  cfg.Release,
 			"slot":                  cfg.Slot,
@@ -403,12 +415,10 @@ func (s *server) initForwarder(ctx context.Context) {
 	s.log.Warn("no own quote; requests are always served here")
 }
 
+// verifyQuote is the broker's own quote check: the Intel DCAP chain at the
+// TCB floor, and no debug TD.
 func verifyQuote(raw []byte) error {
-	q, err := tdxq.ParseQuote(raw)
-	if err != nil {
-		return err
-	}
-	return tdxq.VerifyChain(q, &trust.RetryHTTPSGetter{Timeout: 30 * time.Second, MaxRetryDelay: 5 * time.Second, Getter: &trust.SimpleHTTPSGetter{}}, time.Time{})
+	return appraise.VerifyQuote(raw, &trust.RetryHTTPSGetter{Timeout: 30 * time.Second, MaxRetryDelay: 5 * time.Second, Getter: &trust.SimpleHTTPSGetter{}})
 }
 
 // ---- HTTP
@@ -534,8 +544,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request, c proxy.Caller) {
 }
 
 // attestation answers GET /v1/attestation?nonce=<64 hex>[&gpu=0]. Anyone may
-// ask (customers' checkers, monitors, peer enclaves), under a shared rate
-// limit; a request with a valid key is limited per subscription instead.
+// ask (customers' checkers, monitors, the brokers, peer enclaves). Keyless
+// callers are limited per source address: the internet arrives through the
+// host's TCP relay and shares one limit, while the brokers and the peer
+// enclave call from their own pod addresses and keep their own. A request
+// with a valid key is limited per subscription instead.
 func (s *server) attestation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.Method == http.MethodOptions {
@@ -544,21 +557,25 @@ func (s *server) attestation(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	rl := s.anonRL
+	// Cheap checks first, so a malformed request spends no allowance.
+	nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
+	if err != nil || len(nonce) != 32 {
+		httpx.Error(w, 400, "invalid_request_error", "invalid_nonce", "Send a fresh random nonce of 32 bytes as 64 hex characters: ?nonce=...")
+		return
+	}
+	var rl *bucket
 	if key := presentedKey(r); key != "" {
 		if e, st := s.keys.Lookup(key); st == keylist.OK {
 			b, _ := s.keyRL.LoadOrStore(e.Sub, newBucket(1, 10))
 			rl = b.(*bucket)
 		}
 	}
+	if rl == nil {
+		rl = s.anonRL.get(sourceAddr(r))
+	}
 	if !rl.take() {
 		httpx.RetryAfter(w, 2*time.Second)
 		httpx.Error(w, 429, "rate_limit_error", "rate_limited", "Too many attestation requests. Try again in a few seconds.")
-		return
-	}
-	nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-	if err != nil || len(nonce) != 32 {
-		httpx.Error(w, 400, "invalid_request_error", "invalid_nonce", "Send a fresh random nonce of 32 bytes as 64 hex characters: ?nonce=...")
 		return
 	}
 	gpu := r.URL.Query().Get("gpu") != "0"
@@ -615,6 +632,39 @@ func (s *server) putCert(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("certificate chain installed")
 	httpx.JSON(w, 200, map[string]any{"installed": true})
+}
+
+// sourceAddr is the caller's IP address (no port).
+func sourceAddr(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+// buckets holds one token bucket per source address. If it ever holds max
+// addresses, it starts over: every address gets a full bucket again, which
+// at worst lets a flood from very many addresses through once.
+type buckets struct {
+	mu          sync.Mutex
+	rate, burst float64
+	max         int
+	m           map[string]*bucket
+}
+
+func (bs *buckets) get(addr string) *bucket {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if bs.m == nil || len(bs.m) >= bs.max {
+		bs.m = make(map[string]*bucket)
+	}
+	b := bs.m[addr]
+	if b == nil {
+		b = newBucket(bs.rate, bs.burst)
+		bs.m[addr] = b
+	}
+	return b
 }
 
 // bucket is a token bucket (rate per second, burst).

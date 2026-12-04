@@ -61,6 +61,10 @@ type Row struct {
 	CompletionTokens int       `json:"completion_tokens"`
 	WaitMs           int       `json:"wait_ms"`
 	DurationMs       int       `json:"duration_ms"`
+	// LiveContext is the subscription's live context with this request at
+	// its final size: the total held when it was admitted, with its estimate
+	// replaced by its prompt + answer (never less than either). Only counts.
+	LiveContext int `json:"live_context,omitempty"`
 }
 
 type Proxy struct {
@@ -181,7 +185,7 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 	ok, st, err := p.Lim.Acquire(wctx, c.Sub, budget, est, member)
 	if err != nil {
 		p.Log.Warn("limiter unavailable, failing open", "err", err)
-		ok, member = true, ""
+		ok, member, st = true, "", limits.State{}
 	}
 	if !ok {
 		if ctx.Err() != nil {
@@ -268,6 +272,7 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 	if u != nil {
 		row.PromptTokens, row.CachedTokens, row.CompletionTokens = u.PromptTokens, u.Cached(), u.CompletionTokens
 	}
+	row.LiveContext = liveContext(st.InUse, est, row.PromptTokens+row.CompletionTokens)
 	finish()
 }
 
@@ -501,4 +506,10 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return strconv.Itoa(n) + " " + many
+}
+
+// liveContext is the admitted total with this request's estimate replaced by
+// its final size, never less than either.
+func liveContext(admitted, est, final int) int {
+	return max(admitted, admitted-est+final, final)
 }

@@ -117,11 +117,13 @@ func (s *Source) TDX(ctx context.Context, d [32]byte) (quote []byte, eventlog []
 
 // TDX quote v4 layout: 48-byte header, then the TD report body.
 const (
-	quoteHeader   = 48
-	offMRTD       = 136
-	offMRConfigID = 184
-	offRTMR0      = 328
-	offReportData = 520
+	quoteHeader     = 48
+	offTDAttributes = 120
+	offXFAM         = 128
+	offMRTD         = 136
+	offMRConfigID   = 184
+	offRTMR0        = 328
+	offReportData   = 520
 )
 
 func QuoteReportData(q []byte) ([]byte, error) {
@@ -133,17 +135,26 @@ func QuoteReportData(q []byte) ([]byte, error) {
 
 // Measurements are the TD fields two replicas of one release share.
 type Measurements struct {
-	MRTD       []byte
-	MRConfigID []byte
-	RTMR       [4][]byte
+	// TDAttributes (bit 0: DEBUG) and XFAM are set by whoever starts the TD
+	// and are not part of MRTD or the RTMRs, so they are compared separately.
+	TDAttributes []byte
+	XFAM         []byte
+	MRTD         []byte
+	MRConfigID   []byte
+	RTMR         [4][]byte
 }
+
+// Debug reports whether the TD runs in debug mode (TDATTRIBUTES bit 0), in
+// which the host can read its memory.
+func (m Measurements) Debug() bool { return len(m.TDAttributes) != 8 || m.TDAttributes[0]&1 != 0 }
 
 func QuoteMeasurements(q []byte) (Measurements, error) {
 	if len(q) < quoteHeader+offReportData+64 {
 		return Measurements{}, errors.New("evidence: quote too short")
 	}
 	b := q[quoteHeader:]
-	m := Measurements{MRTD: b[offMRTD : offMRTD+48], MRConfigID: b[offMRConfigID : offMRConfigID+48]}
+	m := Measurements{TDAttributes: b[offTDAttributes : offTDAttributes+8], XFAM: b[offXFAM : offXFAM+8],
+		MRTD: b[offMRTD : offMRTD+48], MRConfigID: b[offMRConfigID : offMRConfigID+48]}
 	for i := range 4 {
 		o := offRTMR0 + 48*i
 		m.RTMR[i] = b[o : o+48]

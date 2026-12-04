@@ -14,7 +14,7 @@ func fixture(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, *Store, *time
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
-	s := NewStore(pub)
+	s := NewStore(pub, time.Time{})
 	s.now = func() time.Time { return now }
 	return pub, priv, s, &now
 }
@@ -89,6 +89,26 @@ func TestRollbackRefused(t *testing.T) {
 	}
 	if ok, err := s.Install(v2); ok || err != nil {
 		t.Fatalf("same list again: %v %v", ok, err)
+	}
+}
+
+// The audit's case: after a restart the store is empty, so only the start
+// floor stops a list kept from before a revocation.
+func TestRestartFloor(t *testing.T) {
+	pub, priv, _, now := fixture(t)
+	k := Entry{SHA256: HashKey("sk-ci-x"), Sub: "s", Paid: true}
+	old := list(t, priv, 1, now.Add(30*time.Minute), k) // issued 30 min ago, still unexpired
+	fresh := list(t, priv, 2, now.Add(time.Hour))       // issued now, key revoked
+	s := NewStore(pub, now.Add(-2*time.Minute))         // enclave started now
+	s.now = func() time.Time { return *now }
+	if _, err := s.Install(old); !errors.Is(err, ErrRollback) {
+		t.Fatalf("list from before the start accepted: %v", err)
+	}
+	if _, st := s.Lookup("sk-ci-x"); st != NoList {
+		t.Fatalf("revoked key usable: %v", st)
+	}
+	if _, err := s.Install(fresh); err != nil {
+		t.Fatalf("fresh list refused: %v", err)
 	}
 }
 

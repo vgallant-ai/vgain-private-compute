@@ -42,6 +42,7 @@ type fakePeer struct {
 	addr     string
 	mrconfig byte
 	badBind  atomic.Bool
+	attr     atomic.Uint32 // TDATTRIBUTES byte 0 and XFAM byte 0 (attr>>8) the peer reports
 	busy     atomic.Bool
 	hops     atomic.Int32
 	delay    atomic.Int64 // before the answer starts (ns)
@@ -62,6 +63,7 @@ func startPeer(t *testing.T, mrconfig byte) *fakePeer {
 			nonce[0] ^= 1 // evidence for another nonce: a replay
 		}
 		q := fakeQuote(evidence.ReportData(evidence.Digest(id.SPKI(), nonce)), 0x11, p.mrconfig)
+		q[48+120], q[48+128] = byte(p.attr.Load()), byte(p.attr.Load()>>8)
 		_ = json.NewEncoder(w).Encode(map[string]any{"evidence": map[string]any{
 			"__cmwc_t": evidence.CollectionType,
 			"tdx":      []string{evidence.MediaTDXQuote, base64.RawURLEncoding.EncodeToString(q)},
@@ -129,6 +131,16 @@ func TestAttestRefusals(t *testing.T) {
 		t.Fatalf("unbound quote accepted: %v", err)
 	}
 	p.badBind.Store(false)
+	// the audit's case: same release, started in debug mode
+	p.attr.Store(0x01)
+	if _, _, err := f.Attest(context.Background(), p.addr); err == nil || !strings.Contains(err.Error(), "debug") {
+		t.Fatalf("debug TD accepted: %v", err)
+	}
+	p.attr.Store(0x04 << 8) // other XFAM
+	if _, _, err := f.Attest(context.Background(), p.addr); err == nil || !strings.Contains(err.Error(), "XFAM") {
+		t.Fatalf("other TD setup accepted: %v", err)
+	}
+	p.attr.Store(0)
 	f = &Forwarder{Self: self(0x22), Verify: func([]byte) error { return errors.New("revoked") }, Log: quiet()}
 	if _, _, err := f.Attest(context.Background(), p.addr); err == nil {
 		t.Fatal("chain failure ignored")

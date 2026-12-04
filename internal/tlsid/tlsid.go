@@ -5,6 +5,9 @@
 //   - Until a CA chain for that key is installed (the broker gets one
 //     from Let's Encrypt), the enclave serves a self-signed certificate.
 //     Clients then trust it through attest-v1, which binds this key's SPKI.
+//   - A chain is installed only if it leads to one of the pinned public CA
+//     roots (Roots) for every name: the install route is reachable from the
+//     internet, so the chain itself must prove it came from a public CA.
 //   - TLS 1.3 only, X25519MLKEM768 preferred and X25519 as fallback.
 package tlsid
 
@@ -17,13 +20,51 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"embed"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync/atomic"
 	"time"
 )
+
+// The CA roots a served chain may lead to, baked into the measured image.
+// Public: the roots of the two CAs the brokers order from, Let's Encrypt
+// (ISRG Root X1, X2, YE, YR) and Google Trust Services (GTS Root R1–R4).
+// Staging: Let's Encrypt's staging roots, for test deployments only.
+//
+//go:embed roots/*.pem
+var rootFiles embed.FS
+
+var rootSets = map[string][]string{
+	"public": {"isrg-root-x1.pem", "isrg-root-x2.pem", "isrg-root-ye.pem", "isrg-root-yr.pem",
+		"gts-root-r1.pem", "gts-root-r2.pem", "gts-root-r3.pem", "gts-root-r4.pem"},
+	"staging": {"stg-root-x1.pem", "stg-root-x2.pem"},
+}
+
+// Roots builds a pool from a comma-separated list of root sets ("public",
+// "staging"). An empty list means "public".
+func Roots(sets string) (*x509.CertPool, error) {
+	if strings.TrimSpace(sets) == "" {
+		sets = "public"
+	}
+	pool := x509.NewCertPool()
+	for _, set := range strings.Split(sets, ",") {
+		files, ok := rootSets[strings.TrimSpace(set)]
+		if !ok {
+			return nil, fmt.Errorf("tlsid: unknown root set %q", set)
+		}
+		for _, f := range files {
+			p, err := rootFiles.ReadFile("roots/" + f)
+			if err != nil || !pool.AppendCertsFromPEM(p) {
+				return nil, fmt.Errorf("tlsid: root %s unreadable", f)
+			}
+		}
+	}
+	return pool, nil
+}
 
 type Identity struct {
 	key   *ecdsa.PrivateKey
@@ -31,6 +72,10 @@ type Identity struct {
 	names []string
 	cur   atomic.Pointer[tls.Certificate]
 	ca    atomic.Bool
+
+	// Roots are the CA roots an installed chain must lead to. Install
+	// refuses every chain while it is nil.
+	Roots *x509.CertPool
 }
 
 func New(names []string) (*Identity, error) {
@@ -98,9 +143,14 @@ func (id *Identity) CSR() ([]byte, error) {
 }
 
 // Install makes a CA-issued chain current. The leaf must be for this
-// identity's key and names and be valid now; anything else is refused, so a
-// wrong chain can at worst be ignored, never used.
+// identity's key, be valid now and verify to one of Roots for every name;
+// anything else is refused, so a wrong chain can at worst be ignored, never
+// used. Anyone may call the install route, so the chain is the only proof
+// that a public CA issued it: a chain from a made-up CA is refused.
 func (id *Identity) Install(chainPEM []byte) error {
+	if id.Roots == nil {
+		return errors.New("tlsid: no CA roots configured")
+	}
 	var ders [][]byte
 	rest := chainPEM
 	for {
@@ -127,9 +177,18 @@ func (id *Identity) Install(chainPEM []byte) error {
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		return errors.New("tlsid: the leaf is not valid now")
 	}
+	inter := x509.NewCertPool()
+	for _, d := range ders[1:] {
+		c, err := x509.ParseCertificate(d)
+		if err != nil {
+			return fmt.Errorf("tlsid: chain: %w", err)
+		}
+		inter.AddCert(c)
+	}
 	for _, n := range id.names {
-		if leaf.VerifyHostname(n) != nil {
-			return fmt.Errorf("tlsid: the leaf does not cover %s", n)
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: id.Roots, Intermediates: inter, DNSName: n,
+			CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
+			return fmt.Errorf("tlsid: the chain does not verify to a pinned CA root for %s: %w", n, err)
 		}
 	}
 	id.cur.Store(&tls.Certificate{Certificate: ders, PrivateKey: id.key, Leaf: leaf})

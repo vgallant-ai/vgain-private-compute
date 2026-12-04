@@ -4,7 +4,9 @@
 #     against the root hash in this container's spec, which initdata measures.
 #  2. Points every compiler/kernel cache at enclave memory, seeded from the
 #     caches built into this image (never the host's disks).
-#  3. Runs the terminator, which runs vLLM (serve.sh) as its child.
+#  3. Refuses to start unless the GPU is in CC mode `on` (not off, devtools
+#     or ppcie), so no replica of this release ever serves with it otherwise.
+#  4. Runs the terminator, which runs vLLM (serve.sh) as its child.
 set -euo pipefail
 # Kubernetes adds service-link variables (FOO_SERVICE_HOST, FOO_PORT=tcp://…)
 # for every Service in the namespace, and the agent policy lets that shape
@@ -42,4 +44,5 @@ export MODE=cc GPU=0 HOST=127.0.0.1 PORT=8000 MODEL=/m/main DRAFT=/m/draft \
 export VPC_ENGINE=http://127.0.0.1:8000
 export VPC_ENGINE_CMD=/opt/vpc/profile/serve.sh
 export VPC_GPU_HELPER="/home/ubuntu/qwen38-bench/venv/bin/python -I /opt/vpc/gpu_evidence.py"
+$VPC_GPU_HELPER --check || { echo "entrypoint: the GPU is not in CC mode on; not starting"; exit 1; }
 exec /opt/vpc/bin/vpc-term

@@ -2,6 +2,7 @@
 """GPU evidence helper for the VGAIN Private Compute terminator.
 
 Usage: gpu_evidence.py <nonce: 64 hex chars>
+       gpu_evidence.py --check      (exit 0 only if the GPU is in CC mode `on`)
 Prints the NVIDIA NRAS GPU attestation request body for the GPU(s) this enclave sees:
   {"nonce": <hex>, "evidence_list": [{"evidence": <b64>, "certificate": <b64>}], "arch": "BLACKWELL"}
 
@@ -46,7 +47,29 @@ def cc_mode_problems():
     return bad
 
 
+def check():
+    """The entry point runs this before anything else: a replica whose GPU is
+    not in CC mode `on` (off, devtools, ppcie) never starts, so every running
+    replica of a release has its GPU in CC mode `on`, and a peer that proves
+    it runs the same release proves that too."""
+    pynvml.nvmlInit()
+    try:
+        bad = cc_mode_problems()
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+    if bad:
+        print("gpu_evidence.py: GPU not in CC mode on: " + "; ".join(bad), file=sys.stderr)
+        return 1
+    print("gpu_evidence.py: GPU in CC mode on")
+    return 0
+
+
 def main(argv):
+    if argv[1:] == ["--check"]:
+        return check()
     if len(argv) != 2 or not re.fullmatch(r"[0-9a-f]{64}", argv[1]):
         print("usage: gpu_evidence.py <64 lowercase hex chars>", file=sys.stderr)
         return 2

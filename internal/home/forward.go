@@ -133,7 +133,16 @@ func (f *Forwarder) Attest(ctx context.Context, addr string) ([32]byte, *http.Cl
 
 // SameRelease compares the measurements two replicas of one release share.
 // RTMR3 holds runtime events and may differ in order, so it is not compared.
+// A debug TD has the same MRTD, MRCONFIGID and RTMRs as a production one, but
+// the host can read its memory: it is refused, and the TD attributes and XFAM
+// must equal the sender's own.
 func SameRelease(a, b evidence.Measurements) error {
+	if b.Debug() {
+		return errors.New("peer TD is in debug mode")
+	}
+	if !bytes.Equal(a.TDAttributes, b.TDAttributes) || !bytes.Equal(a.XFAM, b.XFAM) {
+		return errors.New("TD attributes or XFAM differ (another TD setup)")
+	}
 	if !bytes.Equal(a.MRTD, b.MRTD) {
 		return errors.New("MRTD differs (another TD firmware)")
 	}
