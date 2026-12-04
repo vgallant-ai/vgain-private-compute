@@ -28,6 +28,9 @@ DISKS = {  # name: (loop device, size bytes, root hash, hash offset)  -- Modelwr
     "draft": ("/dev/loop61", 3879436288,
               "e0c5999fbb5cf7a65cb249560a8d2f9eec732bc06afc3b5865a4aeee12ca023f", 3849117696),
 }
+# AIR receipts name the weights by repository@commit (model_version); the
+# hash they carry is DISKS["main"]'s root hash (model_hash).
+MODEL_VERSION = "RadixArk/Qwen3.8-27B-NVFP4-BF16-LMHead@009632fef96dd349150baa780c984e62e70e91fe"
 VALKEY_IMAGE = "valkey/valkey:9.1.4-alpine@sha256:56729e68bdda139cbd3f6a2538683dc3523325fc5711ea1a379938f1b37893f0"
 # Kata TDX sizes the enclave statically: TD RAM = default_memory + limit.
 # The host bills the TD's private pages to the pod cgroup as the guest
@@ -85,7 +88,11 @@ def slots(image, release, pub, twin):
            {"name": "VPC_DOMAIN", "value": "api.private.vgallant.ai"},
            {"name": "VPC_SLOTS", "value": "t00" if twin else "r00,r01"},
            {"name": "VPC_VALKEY", "value": "valkey.vpc.svc.cluster.local:6379"},
-           {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"}]
+           {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"},
+           {"name": "VPC_MODEL_VERSION", "value": MODEL_VERSION},
+           # receipts from the test twin say "evaluation", so no production
+           # policy accepts them
+           {"name": "VPC_SECURITY_MODE", "value": "evaluation" if twin else "production"}]
     if twin:
         env.append({"name": "VPC_SLOT", "value": "t00"})
         # the twin may be certified by staging brokers (production replicas

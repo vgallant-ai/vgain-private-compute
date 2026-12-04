@@ -67,6 +67,8 @@ subscription without a home is served where it lands.
 | Trustee is compromised | The broker's second, independent checker must also pass, and you can re-check every quote yourself |
 | The broker is compromised | Every certificate it issues is logged with its quote, so a certificate for a key without a real quote is found by anyone who audits the log |
 | The load balancer reads traffic | It only ever sees encrypted data. HTTPS ends inside the enclave |
+| We change an answer, or invent one, after the fact | Each answer's receipt is signed in the enclave, with a key made there that never leaves it, over the SHA-256 of the exact request and answer bytes. A changed or invented answer has no valid receipt ([RECEIPTS.md](RECEIPTS.md)) |
+| We claim a different model answered | The receipt names the model disk by its dm-verity root, which must be the main model disk of the release the enclave's quote proves it runs |
 | Another customer probes your cached context through timing | The cache is separate for each key |
 
 ## Not Covered

@@ -21,7 +21,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
+
+	"github.com/vgallant-ai/vgain-private-compute/internal/air"
 
 	"github.com/vgallant-ai/vgain-private-compute/internal/gpuline"
 	"github.com/vgallant-ai/vgain-private-compute/internal/httpx"
@@ -84,6 +87,29 @@ type Proxy struct {
 	HopGPUWait   time.Duration // the same for a request a peer passed on (60 s): the peer then serves it with the time left
 	ImageTokens  int           // prompt estimate per image until the engine reports
 	Log          *slog.Logger
+	// Receipts signs an AIR receipt for every completed answer; nil = none.
+	Receipts atomic.Pointer[air.Issuer]
+}
+
+// receiptIn is what a request contributes to its AIR receipt.
+type receiptIn struct {
+	nonce   []byte   // the caller's AIR-Nonce header, if any
+	request [32]byte // SHA-256 of the request body bytes as received
+}
+
+// issue signs the receipt for one finished answer and returns it encoded,
+// with its ID. "" when receipts are off or signing failed.
+func (p *Proxy) issue(in receiptIn, response [32]byte, started time.Time) (receipt, id string) {
+	iss := p.Receipts.Load()
+	if iss == nil {
+		return "", ""
+	}
+	r, id, err := iss.Issue(air.Answer{RequestHash: in.request, ResponseHash: response, Nonce: in.nonce, Started: started})
+	if err != nil {
+		p.Log.Warn("air receipt not issued", "err", err)
+		return "", ""
+	}
+	return air.Encode(r), id
 }
 
 func newRequestID() string {
@@ -157,6 +183,16 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 	if err != nil {
 		reject(413, "body_too_large", "invalid_request_error", "request_too_large", "Request body is too large.")
 		return
+	}
+	ar := receiptIn{request: sha256.Sum256(raw)}
+	if v := r.Header.Get("AIR-Nonce"); v != "" {
+		b, err := hex.DecodeString(v)
+		if err != nil || len(b) < 8 || len(b) > 64 {
+			reject(400, "invalid_request", "invalid_request_error", "invalid_air_nonce",
+				"The AIR-Nonce header must be 8 to 64 bytes written as hex (16 to 128 hex characters).")
+			return
+		}
+		ar.nonce = b
 	}
 	n, rerr := normalize(raw, p.PublicModel, p.Aliases, p.MaxOutput, p.ImageTokens)
 	if rerr != nil {
@@ -268,7 +304,7 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 
 	// 4. forward + 5. count
 	tr := &tracker{p: p, sub: c.Sub, member: member, ticket: ticket, pushed: est, pushedAt: time.Now()}
-	u := p.forward(w, r, n, &row, tr)
+	u := p.forward(w, r, n, &row, tr, ar)
 	if u != nil {
 		row.PromptTokens, row.CachedTokens, row.CompletionTokens = u.PromptTokens, u.Cached(), u.CompletionTokens
 	}
@@ -319,7 +355,20 @@ type chunkView struct {
 // forward runs the request on the engine (always a stream with running usage)
 // and answers the client as a stream or, if it asked for one, a single
 // chat.completion assembled from the chunks.
-func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, row *Row, tr *tracker) *upstream.Usage {
+//
+// A completed answer carries an AIR receipt over the request bytes and the
+// answer bytes: in the AIR-Receipt header (with AIR-Receipt-Id) for a
+// single answer, whose body is the hashed bytes; for a stream, as the SSE
+// comment line ": air-receipt <base64url>" just before "data: [DONE]", over
+// every byte of the stream before that line. SSE clients skip comment lines.
+func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, row *Row, tr *tracker, ar receiptIn) *upstream.Usage {
+	started := time.Now()
+	sent := sha256.New() // every answer byte written, for response_hash
+	write := func(b []byte) error {
+		sent.Write(b)
+		_, err := w.Write(b)
+		return err
+	}
 	s, err := p.Eng.ChatStream(r.Context(), n.body)
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -348,7 +397,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, r
 		row.Status, row.Reason = status, reason
 		if n.stream {
 			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg, "type": "server_error", "param": nil, "code": code}})
-			_, _ = w.Write(append(append([]byte("data: "), b...), '\n', '\n'))
+			_ = write(append(append([]byte("data: "), b...), '\n', '\n'))
 			_ = rc.Flush()
 		} else {
 			httpx.Error(w, status, "server_error", code, msg)
@@ -396,19 +445,28 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, r
 			}
 		}
 		chunk = p.publicModel(chunk)
-		if _, err := w.Write(append(append([]byte("data: "), chunk...), '\n', '\n')); err != nil {
+		if err := write(append(append([]byte("data: "), chunk...), '\n', '\n')); err != nil {
 			row.Status, row.Reason = 499, "client_closed"
 			return usage
 		}
 		_ = rc.Flush()
 	}
 	if n.stream {
+		var sum [32]byte
+		sent.Sum(sum[:0])
+		if rcpt, _ := p.issue(ar, sum, started); rcpt != "" {
+			_, _ = w.Write([]byte(": air-receipt " + rcpt + "\n\n"))
+		}
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		_ = rc.Flush()
 		return usage
 	}
 	body := p.publicModel(asm.body())
 	w.Header().Set("Content-Type", "application/json")
+	if rcpt, id := p.issue(ar, sha256.Sum256(body), started); rcpt != "" {
+		w.Header().Set("AIR-Receipt", rcpt)
+		w.Header().Set("AIR-Receipt-Id", id)
+	}
 	w.WriteHeader(200)
 	_, _ = w.Write(body)
 	return usage

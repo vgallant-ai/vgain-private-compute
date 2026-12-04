@@ -185,8 +185,11 @@ func (f *Forwarder) forget(addr string) {
 	f.mu.Unlock()
 }
 
-var passHeaders = []string{"Authorization", "X-Api-Key", "Content-Type", "Accept"}
-var backHeaders = []string{"Content-Type", "Cache-Control", "X-Accel-Buffering", "X-Request-Id", "Retry-After", "Retry-After-Ms", "X-Vpc-Slot"}
+// The home enclave signs the AIR receipt (over the request bytes it gets,
+// which are the caller's bytes unchanged); this one relays it untouched.
+var passHeaders = []string{"Authorization", "X-Api-Key", "Content-Type", "Accept", "AIR-Nonce"}
+var backHeaders = []string{"Content-Type", "Cache-Control", "X-Accel-Buffering", "X-Request-Id", "Retry-After", "Retry-After-Ms", "X-Vpc-Slot",
+	"AIR-Receipt", "AIR-Receipt-Id"}
 
 // Pass sends a chat request to its home enclave and streams the answer
 // back. It returns false, having written nothing, when the request should be

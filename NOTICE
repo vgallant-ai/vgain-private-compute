@@ -18,6 +18,10 @@ its own license; LICENSE section 4 does not restrict it.
 * cmd/vpc-broker/roots/*.pem
   Let's Encrypt's published staging root certificates.
 
+* internal/air/testdata/air-v1/
+  The AIR v1 conformance vectors of https://github.com/cyntrisec/air-v1,
+  Creative Commons Attribution 4.0 (see NOTICE.md there).
+
 Go modules named in go.mod and tools/go.mod, the Python packages a release
 lists in releases/<release>/wheels.list, and the container images the deploy
 files pin are not part of this repository and are under their own licenses.

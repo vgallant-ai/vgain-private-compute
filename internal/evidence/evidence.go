@@ -203,6 +203,7 @@ type Result struct {
 	Evidence   map[string]any `json:"evidence"` // CMW collection
 	Release    map[string]any `json:"release,omitempty"`
 	At         time.Time      `json:"at"`
+	Quote      []byte         `json:"-"` // the raw TDX quote, also in Evidence
 }
 
 func b64u(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -234,5 +235,5 @@ func (s *Source) Collect(ctx context.Context, spkiDER, nonce []byte, release map
 		coll["gpu"] = []string{MediaGPUEvidence, b64u(g)}
 	}
 	return &Result{Format: Label, Nonce: hex.EncodeToString(nonce), SPKISHA256: hex.EncodeToString(k[:]),
-		Binding: hex.EncodeToString(d[:]), Evidence: coll, Release: release, At: time.Now().UTC()}, nil
+		Binding: hex.EncodeToString(d[:]), Evidence: coll, Release: release, At: time.Now().UTC(), Quote: q}, nil
 }

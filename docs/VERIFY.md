@@ -380,6 +380,14 @@ every replica and pin all their keys at once
 matching means the key changed, for example at a certificate renewal: check
 again before you continue.
 
+## Check an Answer Afterwards
+
+Every successful answer also carries a signed receipt (AIR v1), with the
+model, the release, and the SHA-256 of your exact request and answer. Its
+signing key is bound into the enclave's quote with the same formula as
+Step 2. [RECEIPTS.md](RECEIPTS.md) shows how to keep receipts and check
+them later, with `vgain-attest receipt verify` or by hand.
+
 ## What a Pass Does Not Cover
 
 * The release manifest tells you what our release CI job built from the

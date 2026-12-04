@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -38,6 +39,7 @@ import (
 	"github.com/google/go-tdx-guest/verify/trust"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/vgallant-ai/vgain-private-compute/internal/air"
 	"github.com/vgallant-ai/vgain-private-compute/internal/appraise"
 	"github.com/vgallant-ai/vgain-private-compute/internal/clockcheck"
 	"github.com/vgallant-ai/vgain-private-compute/internal/evidence"
@@ -76,6 +78,12 @@ type config struct {
 	Capacity                    int64
 	MaxRunning                  int
 	ModelCreated                int64
+	// AIR receipts: the model weights disk's dm-verity root hash (the
+	// measured VPC_MAIN_ROOTHASH; nil = receipts off), its version text and
+	// the security mode ("production" only for the production replicas).
+	ModelHash    []byte
+	ModelVersion string
+	SecurityMode string
 }
 
 func env(k, def string) string {
@@ -120,6 +128,18 @@ func load() (*config, error) {
 		Capacity:       envInt("VPC_CAPACITY", 0),
 		MaxRunning:     int(envInt("VPC_MAX_RUNNING", 32)),
 		ModelCreated:   envInt("VPC_MODEL_CREATED", 1764633600),
+		ModelVersion:   env("VPC_MODEL_VERSION", "unversioned"),
+		SecurityMode:   env("VPC_SECURITY_MODE", air.ModeEvaluation),
+	}
+	if c.SecurityMode != air.ModeProduction && c.SecurityMode != air.ModeEvaluation {
+		return nil, errors.New("VPC_SECURITY_MODE must be production or evaluation")
+	}
+	if v := os.Getenv("VPC_MAIN_ROOTHASH"); v != "" {
+		h, err := hex.DecodeString(v)
+		if err != nil || len(h) != 32 {
+			return nil, errors.New("VPC_MAIN_ROOTHASH must be 64 hex characters")
+		}
+		c.ModelHash = h
 	}
 	// The Valkey password comes from a mounted Secret file, so it is not
 	// pinned in the agent policy (and so not published with initdata).
@@ -164,7 +184,19 @@ type server struct {
 	anonRL  *buckets // keyless callers, per source address
 	keyRL   sync.Map // subscription → *bucket
 	release map[string]any
+	airKey  ed25519.PrivateKey     // AIR receipt key, made in enclave memory
+	airDoc  atomic.Pointer[[]byte] // GET /v1/air/attestation answer once the key is attested
+	airHash string                 // its attestation_doc_hash, hex
 }
+
+// airDocKey holds an enclave's receipt document in Valkey under its
+// attestation_doc_hash, so any enclave can hand out the document of the one
+// that signed a receipt (a passed-on request is answered by its home
+// enclave). Valkey is not trusted with it: the document verifies on its own.
+const (
+	airDocKey = "vpc:air:doc:"
+	airDocTTL = 7 * 24 * time.Hour
+)
 
 func main() {
 	// First, before any output: fds 1 and 2 become a pipe this process drains
@@ -197,12 +229,18 @@ func main() {
 	k := id.SPKIHash()
 	log.Info("tls key made in enclave memory", "spki_sha256", hex.EncodeToString(k[:]), "names", names, "slot", cfg.Slot)
 
+	_, airKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		log.Error("air key", "err", err)
+		os.Exit(1)
+	}
+
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.Valkey, Password: cfg.ValkeyPassword,
 		DialTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second})
 	line := gpuline.New(gpuline.Config{Capacity: cfg.Capacity, MaxRunning: cfg.MaxRunning})
 	pubHash := sha256.Sum256(cfg.KeylistPub)
 	s := &server{
-		cfg: cfg, log: log, id: id, rdb: rdb,
+		cfg: cfg, log: log, id: id, rdb: rdb, airKey: airKey,
 		keys:   keylist.NewStore(cfg.KeylistPub, time.Now().Add(-keylistSkew)),
 		src:    &evidence.Source{AAURL: cfg.AA, GPUHelper: cfg.GPUHelper, HC: &http.Client{Timeout: 60 * time.Second}},
 		usage:  make(chan proxy.Row, 4096),
@@ -306,6 +344,7 @@ func (s *server) watchEngine(ctx context.Context) {
 		ok := s.px.Eng.Ready(rc)
 		cancel()
 		if ok {
+			s.airStart(ctx)
 			s.ready.Store(true)
 			s.log.Info("engine ready")
 			s.table.Heartbeat(ctx)
@@ -317,6 +356,138 @@ func (s *server) watchEngine(ctx context.Context) {
 		case <-tk.C:
 		}
 	}
+}
+
+// ---- AIR receipts
+
+// airStart binds the receipt key into an attest-v1 quote (nonce =
+// air.KeyNonce(key), so REPORTDATA covers the TLS key and the receipt key)
+// and turns receipts on. It retries until it succeeds: the slot is not
+// ready, and takes no requests, before then.
+func (s *server) airStart(ctx context.Context) {
+	if s.cfg.ModelHash == nil {
+		s.log.Warn("AIR receipts off: no VPC_MAIN_ROOTHASH")
+		return
+	}
+	pub := s.airKey.Public().(ed25519.PublicKey)
+	nonce := air.KeyNonce(pub)
+	for {
+		qctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		res, err := s.src.Collect(qctx, s.id.SPKI(), nonce[:], s.release, true)
+		cancel()
+		if err == nil {
+			err = s.airEnable(ctx, pub, nonce, res)
+		}
+		if err == nil {
+			s.log.Info("AIR receipts on", "receipt_key", hex.EncodeToString(pub))
+			return
+		}
+		s.log.Warn("AIR receipt key not attested yet", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+func (s *server) airEnable(ctx context.Context, pub ed25519.PublicKey, nonce [32]byte, res *evidence.Result) error {
+	m, err := evidence.QuoteMeasurements(res.Quote)
+	if err != nil {
+		return err
+	}
+	mode := s.cfg.SecurityMode
+	if m.Debug() {
+		mode = air.ModeEvaluation // the host can read a debug TD's memory
+	}
+	docHash := sha256.Sum256(res.Quote)
+	var mh [32]byte
+	copy(mh[:], s.cfg.ModelHash)
+	iss, err := air.NewIssuer(s.airKey, air.Claims{
+		Issuer: s.cfg.Domain, ModelID: publicModel, ModelVersion: s.cfg.ModelVersion, ModelHash: mh,
+		AttestationDocHash: docHash, Measurements: air.TDX(m.MRTD, m.RTMR),
+		PolicyVersion: s.cfg.Release, SecurityMode: mode,
+	})
+	if err != nil {
+		return err
+	}
+	doc, err := json.Marshal(map[string]any{
+		"format":               air.KeyLabel,
+		"profile":              air.Profile,
+		"receipt_key":          hex.EncodeToString(pub),
+		"key_nonce":            hex.EncodeToString(nonce[:]),
+		"attestation_doc_hash": hex.EncodeToString(docHash[:]),
+		"issuer":               s.cfg.Domain,
+		"model": map[string]any{"id": publicModel, "version": s.cfg.ModelVersion,
+			"hash": hex.EncodeToString(mh[:]), "hash_source": "dm-verity root hash of the model weights disk"},
+		"policy_version": s.cfg.Release,
+		"security_mode":  mode,
+		"attestation":    res,
+	})
+	if err != nil {
+		return err
+	}
+	s.airHash = hex.EncodeToString(docHash[:])
+	s.airDoc.Store(&doc)
+	s.px.Receipts.Store(iss)
+	go s.airPublish(ctx, s.airHash, doc)
+	return nil
+}
+
+// airPublish keeps this enclave's document in Valkey while it runs, and for
+// airDocTTL after.
+func (s *server) airPublish(ctx context.Context, hash string, doc []byte) {
+	tk := time.NewTicker(time.Hour)
+	defer tk.Stop()
+	for {
+		wctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := s.rdb.Set(wctx, airDocKey+hash, doc, airDocTTL).Err(); err != nil {
+			s.log.Warn("air document not published", "err", err)
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+	}
+}
+
+// airAttestation answers GET /v1/air/attestation: the receipt key, the
+// attest-v1 evidence (TDX quote, event log, GPU evidence) whose nonce binds
+// it, and the claims every receipt of this enclave repeats. It is fixed for
+// the enclave's life, so anyone may fetch it without a limit; a fresh-nonce
+// check of the same enclave is GET /v1/attestation (same TLS key).
+func (s *server) airAttestation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Methods", "GET")
+		w.WriteHeader(204)
+		return
+	}
+	doc := s.airDoc.Load()
+	if want := r.URL.Query().Get("doc"); want != "" && (doc == nil || want != s.airHash) {
+		if b, err := hex.DecodeString(want); err != nil || len(b) != 32 {
+			httpx.Error(w, 400, "invalid_request_error", "invalid_doc", "doc must be an attestation_doc_hash: 64 hex characters.")
+			return
+		}
+		gctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		b, err := s.rdb.Get(gctx, airDocKey+strings.ToLower(want)).Bytes()
+		cancel()
+		if err != nil {
+			httpx.Error(w, 404, "invalid_request_error", "doc_not_found", "No receipt document with that attestation_doc_hash is held here.")
+			return
+		}
+		doc = &b
+	}
+	if doc == nil {
+		httpx.RetryAfter(w, 30*time.Second)
+		httpx.Error(w, 503, "server_error", "receipts_unavailable", "This enclave is not issuing receipts yet.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write(*doc)
 }
 
 // ---- key list
@@ -434,6 +605,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /v1/attestation", s.attestation)
 	mux.HandleFunc("OPTIONS /v1/attestation", s.attestation)
+	mux.HandleFunc("GET /v1/air/attestation", s.airAttestation)
+	mux.HandleFunc("OPTIONS /v1/air/attestation", s.airAttestation)
 	mux.HandleFunc("GET /v1/models", s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Models(w, r) }))
 	mux.HandleFunc("GET /v1/models/{model...}", s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Model(w, r) }))
 	mux.HandleFunc("POST /v1/chat/completions", s.auth(s.chat))
