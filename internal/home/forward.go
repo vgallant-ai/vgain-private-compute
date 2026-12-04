@@ -187,9 +187,9 @@ func (f *Forwarder) forget(addr string) {
 
 // The home enclave signs the AIR receipt (over the request bytes it gets,
 // which are the caller's bytes unchanged); this one relays it untouched.
-var passHeaders = []string{"Authorization", "X-Api-Key", "Content-Type", "Accept", "AIR-Nonce"}
+var passHeaders = []string{"Authorization", "X-Api-Key", "Content-Type", "Accept", "AIR-Nonce", "AIR-Attestation"}
 var backHeaders = []string{"Content-Type", "Cache-Control", "X-Accel-Buffering", "X-Request-Id", "Retry-After", "Retry-After-Ms", "X-Vpc-Slot",
-	"AIR-Receipt", "AIR-Receipt-Id"}
+	"AIR-Receipt", "AIR-Receipt-Id", "AIR-Receipt-PQ"}
 
 // Pass sends a chat request to its home enclave and streams the answer
 // back. It returns false, having written nothing, when the request should be

@@ -32,15 +32,30 @@ message (RFC 9052) signed with Ed25519 (RFC 8032), carrying a CBOR Web Token
 CBOR (RFC 8949). Any COSE library can read it. Our implementation passes the
 conformance vectors the draft's author publishes, byte for byte.
 
+Every receipt is also signed a second time, with **ML-DSA-65**, a
+post-quantum signature (FIPS 204). That signature is a COSE countersignature
+(RFC 9338, version 2, CBOR tag 19) with algorithm -49 (ML-DSA-65 in COSE,
+RFC 9964), over the receipt's protected header, its claims and its Ed25519
+signature. It travels next to the receipt, not inside it: AIR v1 allows
+only Ed25519 and an empty unprotected header, so the receipt itself stays a
+plain AIR v1 receipt that any AIR tool can read.
+
 Be aware:
 
 * **AIR is an individual Internet-Draft, not an IETF standard.** It has not
   been adopted by a working group and may change. Every receipt names the
   profile it follows, and `vgain-attest` will keep verifying v1 receipts.
-* **Ed25519 is not post-quantum.** Like the Intel and NVIDIA signatures
-  behind every attestation today, a receipt's signature could be forged by a
-  large enough quantum computer. Keep the verification result you made at
-  the time (see [Keep Records](#keep-records)).
+* **The post-quantum signature protects the receipt, not the attestation
+  behind it.** Ed25519 could be forged by a large enough quantum computer;
+  ML-DSA-65 is designed to resist one, so a receipt checked with both stays
+  sound. But the Intel and NVIDIA signatures that prove the enclave is
+  genuine are still classical (ECDSA) today. Check each receipt when you get
+  it and keep that result (see [Keep Records](#keep-records)): your record
+  from the day is what shows the enclave was genuine then.
+* **Binding the ML-DSA-65 key is our own construction.** The signature
+  format is the standards above; the way its key is tied into the Intel
+  quote (format `air-key-v2`, below) is ours, as the draft allows. Releases
+  up to vpc-2026.12.04-3 sign with Ed25519 only (format `air-key-v1`).
 * **The receipt's measurements are the CPU enclave's** (Intel TDX MRTD and
   RTMR0 to RTMR3), as the draft defines. The GPU evidence is in the
   attestation document the receipt points to, and the check below verifies
@@ -72,15 +87,18 @@ Your own records tie a receipt to you.
 ## Get a Receipt
 
 **A single answer.** The receipt is in the `AIR-Receipt` header
-(base64url, no padding), and its ID in `AIR-Receipt-Id`:
+(base64url, no padding), its ML-DSA-65 countersignature in `AIR-Receipt-PQ`
+(about 4.4 KB), and its ID in `AIR-Receipt-Id`:
 
 ```bash
 API=https://api.private.vgallant.ai
 printf '%s' '{"model":"qwen3.8-27b","messages":[{"role":"user","content":"Hello"}]}' > request.json
 curl -fsS "$API/v1/chat/completions" \
   -H "Authorization: Bearer $VGAIN_API_KEY" -H "Content-Type: application/json" \
+  -H "AIR-Attestation: include" \
   --data-binary @request.json -D headers.txt -o answer.json
 grep -i '^air-receipt:' headers.txt | cut -d' ' -f2 | tr -d '\r' > receipt.txt
+grep -i '^air-receipt-pq:' headers.txt | cut -d' ' -f2 | tr -d '\r' > receipt-pq.txt
 ```
 
 Send the body with `--data-binary`, which sends the file's bytes as they
@@ -88,13 +106,17 @@ are, and save the answer with `-o`, which saves the bytes as they came. The
 hashes are of those exact bytes, so a body reformatted on either side no
 longer matches.
 
-**A stream.** The receipt comes as one Server-Sent Events comment line just
-before the stream's end:
+**A stream.** The receipt and its countersignature come as Server-Sent
+Events comment lines just before the stream's end:
 
 ```
 data: {...last chunk...}
 
+: air-attestation {...the enclave's attestation document...}
+
 : air-receipt <base64url receipt>
+
+: air-receipt-pq <base64url ML-DSA-65 countersignature>
 
 data: [DONE]
 ```
@@ -107,8 +129,21 @@ check the receipt, save the raw stream:
 printf '%s' '{"model":"qwen3.8-27b","stream":true,"messages":[{"role":"user","content":"Hello"}]}' > request.json
 curl -fsSN "$API/v1/chat/completions" \
   -H "Authorization: Bearer $VGAIN_API_KEY" -H "Content-Type: application/json" \
+  -H "AIR-Attestation: include" \
   --data-binary @request.json -o stream.txt
 ```
+
+**The attestation document with the answer (optional, recommended for
+records).** A receipt names the enclave that signed it by the hash of that
+enclave's attestation document, as the draft specifies, and does not carry
+the document itself. Send `AIR-Attestation: include`, as above, and the
+answer carries the document too, so one saved file holds everything a check
+needs: in a single answer, the top-level field `air_attestation`; in a
+stream, the `: air-attestation` line. Either way it sits inside what
+`response_hash` covers. It adds about 30 KB to each answer. Without the
+header, `vgain-attest` fetches the document from the service, which keeps it
+for 7 days after the enclave stops. Any other value of the header is refused
+with HTTP 400 `invalid_air_attestation`.
 
 **With the OpenAI Python SDK.** Ask for the raw response to keep the exact
 bytes and the headers:
@@ -117,13 +152,15 @@ bytes and the headers:
 import os
 from openai import OpenAI
 
-client = OpenAI(base_url="https://api.private.vgallant.ai/v1", api_key=os.environ["VGAIN_API_KEY"])
+client = OpenAI(base_url="https://api.private.vgallant.ai/v1", api_key=os.environ["VGAIN_API_KEY"],
+                default_headers={"AIR-Attestation": "include"})
 raw = client.chat.completions.with_raw_response.create(
     model="qwen3.8-27b", messages=[{"role": "user", "content": "Hello"}])
 completion = raw.parse()                       # use it as usual
 open("request.json", "wb").write(raw.http_response.request.content)
 open("answer.json", "wb").write(raw.http_response.content)
 open("receipt.txt", "w").write(raw.headers["AIR-Receipt"])
+open("receipt-pq.txt", "w").write(raw.headers["AIR-Receipt-PQ"])
 ```
 
 For a stream, use `with_streaming_response` and write every chunk of
@@ -139,21 +176,23 @@ model runs.
 
 ```bash
 vgain-attest receipt verify -request request.json -response answer.json \
-  -save-doc receipt-doc.json receipt.txt
+  -pq receipt-pq.txt -save-doc receipt-doc.json receipt.txt
 # a stream:
 vgain-attest receipt verify -request request.json -sse stream.txt -save-doc receipt-doc.json
 ```
 
 `vgain-attest` (see its [README](https://github.com/vgallant-ai/vgain-attest))
-reads the receipt's `attestation_doc_hash`, fetches the signing enclave's
-document from `GET /v1/air/attestation?doc=<attestation_doc_hash>` (or reads
-it from `-doc`), and checks:
+reads the receipt's `attestation_doc_hash` and takes the signing enclave's
+document from `-doc`, else from the answer (if you sent
+`AIR-Attestation: include`), else from
+`GET /v1/air/attestation?doc=<attestation_doc_hash>`. It checks:
 
 | Check | Passes when |
 |---|---|
 | `receipt` | The COSE signature verifies with the document's receipt key (strict Ed25519: canonical, no small-order points), and every claim is well formed, in deterministic CBOR, with no unknown claims, as the draft's four verification layers require |
+| `pq-signature` | The ML-DSA-65 countersignature verifies over this receipt with the document's `receipt_key_pq`. When the document has that key, a missing countersignature **fails**: otherwise removing it would quietly downgrade the receipt to Ed25519 alone. Older enclaves (`air-key-v1`) have no such key, and the check is not shown |
 | `request`, `response` | Your files hash to the receipt's `request_hash` and `response_hash`. Without the files, these show `NOT GIVEN` |
-| `receipt-key` | The document's TDX quote was made for this receipt key: its attest-v1 nonce is `SHA-256("air-key-v1" 0x00 <receipt key>)`, and the quote's SHA-256 is the receipt's `attestation_doc_hash` |
+| `receipt-key` | The document's TDX quote was made for these receipt keys: its attest-v1 nonce is `SHA-256("air-key-v2" 0x00 <Ed25519 key, 32 bytes> <ML-DSA-65 key, 1952 bytes>)` (older enclaves: `SHA-256("air-key-v1" 0x00 <Ed25519 key>)`), and the quote's SHA-256 is the receipt's `attestation_doc_hash` |
 | `measurements` | The receipt's MRTD and RTMRs are the quote's, byte for byte |
 | `tls-key` to `transparency` | The six checks of `vgain-attest check` ([VERIFY.md](VERIFY.md)) on that same quote, with the certificate our attested broker issued for the enclave's TLS key |
 | `model` | `model_hash` is the dm-verity root of the main model disk in the signed manifest of the release the enclave runs, and `policy_version` is that release |
@@ -165,31 +204,33 @@ passed with a waiver, for example a test enclave's receipt accepted with
 
 The same checks run in your browser at
 [vgallant-ai.github.io/vgain-attest](https://vgallant-ai.github.io/vgain-attest/#answer):
-paste the receipt, add the request and answer files, and save the document
-and the result it shows. Every answer in the Playground has a **Check This
-Answer** link that opens it with the receipt filled in, and **Save Request**
-and **Save Answer** for the exact bytes the receipt covers. The page is a
+paste the receipt and its post-quantum signature, add the request and answer
+files, and save the document and the result it shows. Every answer in the
+Playground has a **Check This Answer** link that opens it with both filled
+in, and **Save Request** and **Save Answer** for the exact bytes the receipt
+covers (the saved answer holds the receipts and the attestation document). The page is a
 convenience: it cannot see which certificate your connection used, and you
 trust the code GitHub Pages serves (its README says how to check that). For
 records you rely on, run `vgain-attest` yourself.
 
-The receipt key is bound the same way as the TLS key, with the attest-v1
+The receipt keys are bound the same way as the TLS key, with the attest-v1
 formula of [VERIFY.md](VERIFY.md) Step 2 and a nonce anyone can recompute.
-So one quote, signed by the CPU, covers the enclave's TLS key, its receipt
-key and its GPUs.
+So one quote, signed by the CPU, covers the enclave's TLS key, both receipt
+keys and its GPUs.
 
 ## Keep Records
 
 For each answer, keep:
 
 * `request.json`, and `answer.json` or `stream.txt`;
-* `receipt.txt`;
+* `receipt.txt` and `receipt-pq.txt` (a stream holds both already);
 * the `vgain-attest receipt verify -json` output from when you got the
   answer.
 
 And once for each signing enclave, keep `receipt-doc.json` (from
-`-save-doc`). Every receipt from the same enclave start names the same
-document, so one copy serves thousands of receipts.
+`-save-doc`), unless your answers carry it (`AIR-Attestation: include`).
+Every receipt from the same enclave start names the same document, so one
+copy serves thousands of receipts.
 
 Check each receipt when you receive it and keep that result. The Intel TDX
 check uses Intel's collateral as Intel publishes it on the day you check. If
@@ -204,10 +245,12 @@ evidence store, and their hashes in Sigstore's append-only Rekor log.
 
 Suppose a counterparty says the service never gave a certain answer, or
 gave a different one. Hand them `request.json`, `answer.json` (or
-`stream.txt`), `receipt.txt` and `receipt-doc.json`, and they run:
+`stream.txt`), `receipt.txt`, `receipt-pq.txt` and `receipt-doc.json`, and
+they run:
 
 ```bash
-vgain-attest receipt verify -doc receipt-doc.json -request request.json -response answer.json receipt.txt
+vgain-attest receipt verify -doc receipt-doc.json -request request.json -response answer.json \
+  -pq receipt-pq.txt receipt.txt
 ```
 
 or follow [Check Without Our Tool](#check-without-our-tool). A pass shows
@@ -234,10 +277,12 @@ side, and not by us.
 
 ## Check Without Our Tool
 
-With Python 3 and the `cbor2` and `cryptography` packages:
+With Python 3 and the `cbor2` and `cryptography` packages (a `cryptography`
+release with ML-DSA support; version 50 has it):
 
 ```python
-# air_check.py receipt.txt receipt-doc.json [request.json] [answer.json]
+# air_check.py receipt.txt receipt-pq.txt receipt-doc.json [request.json] [answer.json]
+# (receipt-pq.txt: "-" for an air-key-v1 enclave, which has none)
 import base64, hashlib, json, sys
 import cbor2
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -247,7 +292,7 @@ def b64url(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 receipt = b64url(open(sys.argv[1]).read())
-doc = json.load(open(sys.argv[2]))
+doc = json.load(open(sys.argv[3]))
 msg = cbor2.loads(receipt)
 assert isinstance(msg, cbor2.CBORTag) and msg.tag == 18, "not a COSE_Sign1"
 prot, unprot, payload, sig = msg.value
@@ -257,10 +302,23 @@ key = bytes.fromhex(doc["receipt_key"])
 Ed25519PublicKey.from_public_bytes(key).verify(sig, cbor2.dumps(["Signature1", prot, b"", payload]))
 print("signature   OK")
 
+if doc["format"] == "air-key-v2":
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    pq_key = bytes.fromhex(doc["receipt_key_pq"])
+    cs = cbor2.loads(b64url(open(sys.argv[2]).read()))
+    assert isinstance(cs, cbor2.CBORTag) and cs.tag == 19, "not a COSE_Countersignature"
+    cprot, cunprot, csig = cs.value
+    assert cprot == bytes.fromhex("a1013830") and cunprot == {}, "not alg ML-DSA-65 (-49)"
+    tbs = cbor2.dumps(["CounterSignatureV2", prot, cprot, b"", payload, [sig]])
+    MLDSA65PublicKey.from_public_bytes(pq_key).verify(csig, tbs)
+    print("pq signature OK")
+    key_nonce = hashlib.sha256(b"air-key-v2\x00" + key + pq_key).hexdigest()
+else:
+    key_nonce = hashlib.sha256(b"air-key-v1\x00" + key).hexdigest()
+
 c = cbor2.loads(payload)
 h = lambda k: c[k].hex()
 quote = b64url(doc["attestation"]["evidence"]["tdx"][1])
-key_nonce = hashlib.sha256(b"air-key-v1\x00" + key).hexdigest()
 print("profile    ", c[265])
 print("receipt    ", c[7].hex(), "signed", c[6], "by", c[1])
 print("model      ", c[-65537], c[-65538], "hash", h(-65539))
@@ -270,14 +328,21 @@ print("key nonce  ", key_nonce == doc["attestation"]["nonce"] and "OK" or "MISMA
 m, body = c[-65543], quote[48:]
 same = m["pcr0"] == body[136:184] and all(m[f"pcr{i+1}"] == body[328+48*i:376+48*i] for i in range(4))
 print("measurements", same and "OK" or "MISMATCH")
-for i, k in ((3, -65540), (4, -65541)):
+for i, k in ((4, -65540), (5, -65541)):
     if len(sys.argv) > i:
         ok = hashlib.sha256(open(sys.argv[i], "rb").read()).hexdigest() == h(k)
-        print(("request    ", "response   ")[i - 3], ok and "OK" or "MISMATCH")
+        print(("request    ", "response   ")[i - 4], ok and "OK" or "MISMATCH")
 ```
 
 Every line must say OK. For a stream, pass a file holding the bytes of
-`stream.txt` before the `: air-receipt` line as the answer. This checks the
+`stream.txt` before the `: air-receipt` line as the answer, the
+`: air-receipt` and `: air-receipt-pq` line values as the receipts, and the
+`: air-attestation` line value (if present) as the document. The ML-DSA-65
+signature can also be checked with OpenSSL 3.5 or later: write the
+`tbs` bytes, the signature and the key (as DER: the 22 bytes
+`308207b2300b0609608648016503040312038207a100` then the 1952-byte key) to
+files and run
+`openssl pkeyutl -verify -pubin -keyform DER -inkey pq.der -rawin -in tbs.bin -sigfile sig.bin`. This checks the
 receipt and its tie to the quote; the draft's stricter rules (deterministic
 encoding, no unknown claims, no small-order keys) are checked by
 `vgain-attest`.

@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -185,6 +186,7 @@ type server struct {
 	keyRL   sync.Map // subscription → *bucket
 	release map[string]any
 	airKey  ed25519.PrivateKey     // AIR receipt key, made in enclave memory
+	airPQ   *mldsa.PrivateKey      // its ML-DSA-65 countersignature key, likewise
 	airDoc  atomic.Pointer[[]byte] // GET /v1/air/attestation answer once the key is attested
 	airHash string                 // its attestation_doc_hash, hex
 }
@@ -234,13 +236,18 @@ func main() {
 		log.Error("air key", "err", err)
 		os.Exit(1)
 	}
+	airPQ, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		log.Error("air pq key", "err", err)
+		os.Exit(1)
+	}
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.Valkey, Password: cfg.ValkeyPassword,
 		DialTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second})
 	line := gpuline.New(gpuline.Config{Capacity: cfg.Capacity, MaxRunning: cfg.MaxRunning})
 	pubHash := sha256.Sum256(cfg.KeylistPub)
 	s := &server{
-		cfg: cfg, log: log, id: id, rdb: rdb, airKey: airKey,
+		cfg: cfg, log: log, id: id, rdb: rdb, airKey: airKey, airPQ: airPQ,
 		keys:   keylist.NewStore(cfg.KeylistPub, time.Now().Add(-keylistSkew)),
 		src:    &evidence.Source{AAURL: cfg.AA, GPUHelper: cfg.GPUHelper, HC: &http.Client{Timeout: 60 * time.Second}},
 		usage:  make(chan proxy.Row, 4096),
@@ -360,8 +367,9 @@ func (s *server) watchEngine(ctx context.Context) {
 
 // ---- AIR receipts
 
-// airStart binds the receipt key into an attest-v1 quote (nonce =
-// air.KeyNonce(key), so REPORTDATA covers the TLS key and the receipt key)
+// airStart binds the receipt keys into an attest-v1 quote (nonce =
+// air.KeyNoncePQ(Ed25519 key, ML-DSA-65 key), so REPORTDATA covers the TLS
+// key and both receipt keys)
 // and turns receipts on. It retries until it succeeds: the slot is not
 // ready, and takes no requests, before then.
 func (s *server) airStart(ctx context.Context) {
@@ -370,7 +378,7 @@ func (s *server) airStart(ctx context.Context) {
 		return
 	}
 	pub := s.airKey.Public().(ed25519.PublicKey)
-	nonce := air.KeyNonce(pub)
+	nonce := air.KeyNoncePQ(pub, s.airPQ.PublicKey())
 	for {
 		qctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		res, err := s.src.Collect(qctx, s.id.SPKI(), nonce[:], s.release, true)
@@ -411,10 +419,13 @@ func (s *server) airEnable(ctx context.Context, pub ed25519.PublicKey, nonce [32
 	if err != nil {
 		return err
 	}
+	iss.SetPQ(s.airPQ)
 	doc, err := json.Marshal(map[string]any{
-		"format":               air.KeyLabel,
+		"format":               air.KeyLabelPQ,
 		"profile":              air.Profile,
 		"receipt_key":          hex.EncodeToString(pub),
+		"receipt_key_pq":       hex.EncodeToString(s.airPQ.PublicKey().Bytes()),
+		"receipt_key_pq_alg":   air.AlgNamePQ,
 		"key_nonce":            hex.EncodeToString(nonce[:]),
 		"attestation_doc_hash": hex.EncodeToString(docHash[:]),
 		"issuer":               s.cfg.Domain,
@@ -427,9 +438,12 @@ func (s *server) airEnable(ctx context.Context, pub ed25519.PublicKey, nonce [32
 	if err != nil {
 		return err
 	}
+	if bytes.ContainsAny(doc, "\r\n") {
+		return errors.New("air document is not one line")
+	}
 	s.airHash = hex.EncodeToString(docHash[:])
 	s.airDoc.Store(&doc)
-	s.px.Receipts.Store(iss)
+	s.px.Receipts.Store(&proxy.Receipts{Issuer: iss, Doc: doc})
 	go s.airPublish(ctx, s.airHash, doc)
 	return nil
 }

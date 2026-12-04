@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -88,28 +89,50 @@ type Proxy struct {
 	ImageTokens  int           // prompt estimate per image until the engine reports
 	Log          *slog.Logger
 	// Receipts signs an AIR receipt for every completed answer; nil = none.
-	Receipts atomic.Pointer[air.Issuer]
+	Receipts atomic.Pointer[Receipts]
+}
+
+// Receipts is the enclave's receipt signer and the attestation document
+// that binds its keys (GET /v1/air/attestation), which an answer carries
+// when the caller asks for it.
+type Receipts struct {
+	Issuer *air.Issuer
+	Doc    json.RawMessage // compact JSON, one line
 }
 
 // receiptIn is what a request contributes to its AIR receipt.
 type receiptIn struct {
 	nonce   []byte   // the caller's AIR-Nonce header, if any
 	request [32]byte // SHA-256 of the request body bytes as received
+	withDoc bool     // AIR-Attestation: include
 }
 
-// issue signs the receipt for one finished answer and returns it encoded,
-// with its ID. "" when receipts are off or signing failed.
-func (p *Proxy) issue(in receiptIn, response [32]byte, started time.Time) (receipt, id string) {
-	iss := p.Receipts.Load()
-	if iss == nil {
-		return "", ""
+// receipt is one signed answer, encoded for transport (base64url).
+type receipt struct {
+	cose, pq, id string // pq: the ML-DSA-65 countersignature, "" if none
+}
+
+// issue signs the receipt for one finished answer. The zero receipt when
+// receipts are off or signing failed.
+func (p *Proxy) issue(rs *Receipts, in receiptIn, response [32]byte, started time.Time) receipt {
+	if rs == nil {
+		return receipt{}
 	}
-	r, id, err := iss.Issue(air.Answer{RequestHash: in.request, ResponseHash: response, Nonce: in.nonce, Started: started})
+	r, id, err := rs.Issuer.Issue(air.Answer{RequestHash: in.request, ResponseHash: response, Nonce: in.nonce, Started: started})
 	if err != nil {
 		p.Log.Warn("air receipt not issued", "err", err)
-		return "", ""
+		return receipt{}
 	}
-	return air.Encode(r), id
+	out := receipt{cose: air.Encode(r), id: id}
+	cs, err := rs.Issuer.Countersign(r)
+	if err != nil {
+		p.Log.Warn("air receipt not countersigned", "err", err)
+		return receipt{} // never hand out a receipt the document says must be countersigned without it
+	}
+	if cs != nil {
+		out.pq = air.Encode(cs)
+	}
+	return out
 }
 
 func newRequestID() string {
@@ -193,6 +216,15 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 			return
 		}
 		ar.nonce = b
+	}
+	switch v := r.Header.Get("AIR-Attestation"); {
+	case v == "":
+	case strings.EqualFold(v, "include"):
+		ar.withDoc = true
+	default:
+		reject(400, "invalid_request", "invalid_request_error", "invalid_air_attestation",
+			"The AIR-Attestation header must be \"include\" (to get the attestation document with the answer) or absent.")
+		return
 	}
 	n, rerr := normalize(raw, p.PublicModel, p.Aliases, p.MaxOutput, p.ImageTokens)
 	if rerr != nil {
@@ -361,6 +393,13 @@ type chunkView struct {
 // single answer, whose body is the hashed bytes; for a stream, as the SSE
 // comment line ": air-receipt <base64url>" just before "data: [DONE]", over
 // every byte of the stream before that line. SSE clients skip comment lines.
+// Its ML-DSA-65 countersignature follows in AIR-Receipt-PQ or the line
+// ": air-receipt-pq <base64url>".
+//
+// With "AIR-Attestation: include" the answer also carries the attestation
+// document (the same bytes as GET /v1/air/attestation), inside what
+// response_hash covers: the top-level "air_attestation" field of a single
+// answer, or the line ": air-attestation <JSON>" just before the receipt.
 func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, row *Row, tr *tracker, ar receiptIn) *upstream.Usage {
 	started := time.Now()
 	sent := sha256.New() // every answer byte written, for response_hash
@@ -451,21 +490,34 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, r
 		}
 		_ = rc.Flush()
 	}
+	rs := p.Receipts.Load()
 	if n.stream {
+		if rs != nil && ar.withDoc {
+			_ = write([]byte(": air-attestation " + string(rs.Doc) + "\n\n"))
+		}
 		var sum [32]byte
 		sent.Sum(sum[:0])
-		if rcpt, _ := p.issue(ar, sum, started); rcpt != "" {
-			_, _ = w.Write([]byte(": air-receipt " + rcpt + "\n\n"))
+		if rcpt := p.issue(rs, ar, sum, started); rcpt.cose != "" {
+			_, _ = w.Write([]byte(": air-receipt " + rcpt.cose + "\n\n"))
+			if rcpt.pq != "" {
+				_, _ = w.Write([]byte(": air-receipt-pq " + rcpt.pq + "\n\n"))
+			}
 		}
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		_ = rc.Flush()
 		return usage
 	}
 	body := p.publicModel(asm.body())
+	if rs != nil && ar.withDoc {
+		body = upstream.SetTopLevelRaw(body, "air_attestation", rs.Doc)
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if rcpt, id := p.issue(ar, sha256.Sum256(body), started); rcpt != "" {
-		w.Header().Set("AIR-Receipt", rcpt)
-		w.Header().Set("AIR-Receipt-Id", id)
+	if rcpt := p.issue(rs, ar, sha256.Sum256(body), started); rcpt.cose != "" {
+		w.Header().Set("AIR-Receipt", rcpt.cose)
+		w.Header().Set("AIR-Receipt-Id", rcpt.id)
+		if rcpt.pq != "" {
+			w.Header().Set("AIR-Receipt-PQ", rcpt.pq)
+		}
 	}
 	w.WriteHeader(200)
 	_, _ = w.Write(body)

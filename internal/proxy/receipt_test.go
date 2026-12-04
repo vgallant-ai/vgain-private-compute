@@ -3,7 +3,9 @@ package proxy
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -37,8 +39,11 @@ func fakeEngine(t *testing.T) *httptest.Server {
 	}))
 }
 
-func receiptProxy(t *testing.T, eng string) (*Proxy, ed25519.PublicKey) {
+const testDoc = `{"format":"air-key-v2","receipt_key":"ab","attestation":{"nonce":"cd"}}`
+
+func receiptProxy(t *testing.T, eng string) (*Proxy, ed25519.PublicKey, *mldsa.PublicKey) {
 	pub, key, _ := ed25519.GenerateKey(nil)
+	pq, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	m := make([]byte, 48)
 	iss, err := air.NewIssuer(key, air.Claims{Issuer: "api.test", ModelID: "vgain/test", ModelVersion: "1",
 		ModelHash: [32]byte{7}, AttestationDocHash: [32]byte{8}, Measurements: air.TDX(m, [4][]byte{m, m, m, m}),
@@ -46,6 +51,7 @@ func receiptProxy(t *testing.T, eng string) (*Proxy, ed25519.PublicKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	iss.SetPQ(pq)
 	p := &Proxy{
 		Eng:  &upstream.Engine{BaseURL: eng, HC: http.DefaultClient},
 		Lim:  limits.New(redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})),
@@ -53,14 +59,17 @@ func receiptProxy(t *testing.T, eng string) (*Proxy, ed25519.PublicKey) {
 		Budget: 131072, MaxOutput: 32768, ImageTokens: 1500, QueueWait: time.Second,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	p.Receipts.Store(iss)
-	return p, pub
+	p.Receipts.Store(&Receipts{Issuer: iss, Doc: json.RawMessage(testDoc)})
+	return p, pub, pq.PublicKey()
 }
 
-func call(p *Proxy, body, nonce string) *httptest.ResponseRecorder {
+func call(p *Proxy, body, nonce string, hdr ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
 	if nonce != "" {
 		r.Header.Set("AIR-Nonce", nonce)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		r.Header.Set(hdr[i], hdr[i+1])
 	}
 	w := httptest.NewRecorder()
 	p.ChatCompletions(w, r, Caller{Sub: "sub_1"})
@@ -72,7 +81,7 @@ func call(p *Proxy, body, nonce string) *httptest.ResponseRecorder {
 func TestReceiptSingleAnswer(t *testing.T) {
 	eng := fakeEngine(t)
 	defer eng.Close()
-	p, pub := receiptProxy(t, eng.URL)
+	p, pub, pq := receiptProxy(t, eng.URL)
 	body := `{"model":"vgain/test","messages":[{"role":"user","content":"hi"}]}`
 	w := call(p, body, "00112233445566778899")
 	if w.Code != 200 {
@@ -91,6 +100,40 @@ func TestReceiptSingleAnswer(t *testing.T) {
 	if air.UUID(c.CTI) != w.Header().Get("AIR-Receipt-Id") || !strings.Contains(w.Body.String(), `"Hello"`) {
 		t.Fatal(w.Header(), w.Body.String())
 	}
+	cs, err := air.Decode(w.Header().Get("AIR-Receipt-PQ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := air.VerifyCountersignature(cs, rcpt, pq); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(w.Body.String(), "air_attestation") {
+		t.Fatal("document sent unasked")
+	}
+}
+
+// Asked for, the document rides inside the answer, so response_hash covers it.
+func TestReceiptSingleAnswerWithDocument(t *testing.T) {
+	eng := fakeEngine(t)
+	defer eng.Close()
+	p, pub, _ := receiptProxy(t, eng.URL)
+	body := `{"model":"vgain/test","messages":[{"role":"user","content":"hi"}]}`
+	w := call(p, body, "", "AIR-Attestation", "include")
+	var got struct {
+		Doc     json.RawMessage `json:"air_attestation"`
+		Choices []any           `json:"choices"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || string(got.Doc) != testDoc || len(got.Choices) != 1 {
+		t.Fatal(err, w.Body.String())
+	}
+	rcpt, _ := air.Decode(w.Header().Get("AIR-Receipt"))
+	resp := sha256.Sum256(w.Body.Bytes())
+	if _, err := air.Verify(rcpt, pub, air.Policy{ExpectedResponse: resp[:]}); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(p, body, "", "AIR-Attestation", "yes"); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_air_attestation") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 }
 
 // A stream carries its receipt as an SSE comment just before [DONE], over
@@ -98,9 +141,9 @@ func TestReceiptSingleAnswer(t *testing.T) {
 func TestReceiptStream(t *testing.T) {
 	eng := fakeEngine(t)
 	defer eng.Close()
-	p, pub := receiptProxy(t, eng.URL)
+	p, pub, pq := receiptProxy(t, eng.URL)
 	body := `{"model":"vgain/test","stream":true,"messages":[{"role":"user","content":"hi"}]}`
-	w := call(p, body, "")
+	w := call(p, body, "", "AIR-Attestation", "Include")
 	out := w.Body.Bytes()
 	i := bytes.Index(out, []byte(": air-receipt "))
 	if w.Code != 200 || i < 0 || !bytes.HasSuffix(out, []byte("data: [DONE]\n\n")) {
@@ -120,12 +163,29 @@ func TestReceiptStream(t *testing.T) {
 	if c.Nonce != nil || c.Sequence != 1 || w.Header().Get("AIR-Receipt") != "" {
 		t.Fatal(c.Nonce, c.Sequence)
 	}
+	// The document line comes just before the receipt, inside what it covers.
+	if !bytes.HasSuffix(out[:i], []byte("\n\n: air-attestation "+testDoc+"\n\n")) {
+		t.Fatal(string(out))
+	}
+	// The countersignature line comes just after it.
+	rest := out[i+len(": air-receipt ")+len(line)+2:]
+	if !bytes.HasPrefix(rest, []byte(": air-receipt-pq ")) {
+		t.Fatal(string(rest))
+	}
+	pl := rest[len(": air-receipt-pq "):]
+	cs, err := air.Decode(string(pl[:bytes.IndexByte(pl, '\n')]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := air.VerifyCountersignature(cs, rcpt, pq); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReceiptOffAndBadNonce(t *testing.T) {
 	eng := fakeEngine(t)
 	defer eng.Close()
-	p, _ := receiptProxy(t, eng.URL)
+	p, _, _ := receiptProxy(t, eng.URL)
 	body := `{"model":"vgain/test","messages":[{"role":"user","content":"hi"}]}`
 	if w := call(p, body, "abc"); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_air_nonce") {
 		t.Fatal(w.Code, w.Body.String())

@@ -2,6 +2,7 @@ package air
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -35,6 +36,7 @@ func KeyNonce(pub ed25519.PublicKey) [32]byte {
 // fields is fixed when it is made.
 type Issuer struct {
 	key  ed25519.PrivateKey
+	pq   *mldsa.PrivateKey // nil: no post-quantum countersignature
 	base Claims
 	seq  atomic.Uint64
 }
@@ -52,6 +54,27 @@ func NewIssuer(key ed25519.PrivateKey, base Claims) (*Issuer, error) {
 
 // Public is the receipt key.
 func (i *Issuer) Public() ed25519.PublicKey { return i.key.Public().(ed25519.PublicKey) }
+
+// SetPQ adds the ML-DSA-65 key that countersigns every receipt. Call it
+// before the issuer is shared.
+func (i *Issuer) SetPQ(key *mldsa.PrivateKey) { i.pq = key }
+
+// PublicPQ is the post-quantum receipt key, or nil.
+func (i *Issuer) PublicPQ() *mldsa.PublicKey {
+	if i.pq == nil {
+		return nil
+	}
+	return i.pq.PublicKey()
+}
+
+// Countersign returns the ML-DSA-65 countersignature of a receipt this
+// issuer made, or nil when it has no post-quantum key.
+func (i *Issuer) Countersign(receipt []byte) ([]byte, error) {
+	if i.pq == nil {
+		return nil, nil
+	}
+	return Countersign(i.pq, receipt)
+}
 
 // Answer is what one finished answer contributes to its receipt.
 type Answer struct {

@@ -3,9 +3,12 @@
 // 'self'). Output is written as text, never as HTML.
 //
 // Every answer carries a signed AIR v1 receipt (docs/RECEIPTS.md); on a
-// stream it is the comment line ": air-receipt <base64url>" before [DONE].
-// The page keeps the exact request and stream bytes of each answer, because
-// the receipt's hashes are over those bytes, so they can be saved with it.
+// stream it is the comment line ": air-receipt <base64url>" before [DONE],
+// followed by its ML-DSA-65 countersignature ": air-receipt-pq <base64url>".
+// The page asks for the enclave's attestation document in the stream too
+// (AIR-Attestation: include), so a saved answer holds everything a check
+// needs. The page keeps the exact request and stream bytes of each answer,
+// because the receipt's hashes are over those bytes.
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -17,6 +20,8 @@
   // The receipt goes after "#", which a browser never sends to a server.
   const VERIFIER = "https://vgallant-ai.github.io/vgain-attest/";
   const MARK = ": air-receipt ";
+  const MARK_PQ = ": air-receipt-pq ";
+  const B64URL = /^[A-Za-z0-9_-]+$/;
 
   function bubble(role) {
     const d = document.createElement("div");
@@ -44,14 +49,14 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
   // The receipt line under an answer: check it, or save what a dispute needs.
-  function receiptRow(out, rcpt, reqText, raw) {
+  function receiptRow(out, rcpt, pq, reqText, raw) {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
     const row = document.createElement("div");
     row.className = "receipt";
     const lab = document.createElement("span");
     lab.textContent = "Signed Receipt";
     const chk = document.createElement("a");
-    chk.href = VERIFIER + "#answer?receipt=" + rcpt;
+    chk.href = VERIFIER + "#answer?receipt=" + rcpt + (B64URL.test(pq) ? "&pq=" + pq : "");
     chk.target = "_blank";
     chk.rel = "noopener noreferrer";
     chk.textContent = "Check This Answer";
@@ -64,7 +69,7 @@
     b1.addEventListener("click", () => save("request-" + stamp + ".json", [reqText], "application/json"));
     const b2 = document.createElement("button");
     b2.type = "button"; b2.className = "lnkbtn"; b2.textContent = "Save Answer";
-    b2.title = "The answer exactly as received, with its receipt";
+    b2.title = "The answer exactly as received, with its receipts and the enclave's attestation";
     b2.addEventListener("click", () => save("answer-" + stamp + ".sse", raw, "text/event-stream"));
     row.append(lab, chk, b1, b2);
     out.append(row);
@@ -100,7 +105,7 @@
     try {
       const r = await fetch("/v1/chat/completions", {
         method: "POST", signal: ctl.signal, cache: "no-store", credentials: "omit",
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key, "AIR-Attestation": "include" },
         body: reqText,
       });
       const slot = r.headers.get("X-Vpc-Slot");
@@ -111,7 +116,7 @@
       }
       const rd = r.body.getReader();
       const dec = new TextDecoder();
-      let buf = "", usage = null, rcpt = "";
+      let buf = "", usage = null, rcpt = "", pq = "";
       const raw = [];
       for (;;) {
         const { value, done } = await rd.read();
@@ -122,6 +127,7 @@
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const ev = buf.slice(0, i); buf = buf.slice(i + 2);
           for (const line of ev.split("\n")) {
+            if (line.startsWith(MARK_PQ)) { pq = line.slice(MARK_PQ.length).trim(); continue; }
             if (line.startsWith(MARK)) { rcpt = line.slice(MARK.length).trim(); continue; }
             if (!line.startsWith("data:")) continue;
             const data = line.slice(5).trim();
@@ -147,7 +153,7 @@
         }
       }
       msgs.push({ role: "assistant", content: full });
-      if (/^[A-Za-z0-9_-]+$/.test(rcpt)) receiptRow(out, rcpt, reqText, raw);
+      if (B64URL.test(rcpt)) receiptRow(out, rcpt, pq, reqText, raw);
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       say("Answer ready.");
       $("meta").textContent = (usage ? usage.prompt_tokens + " in · " + usage.completion_tokens + " out · " : "") + secs + " s" + (slot ? " · GPU " + slot : "");

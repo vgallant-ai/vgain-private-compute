@@ -10,7 +10,8 @@
 // quote by its SHA-256).
 //
 // AIR v1 is an individual Internet-Draft, not an IETF standard. Its only
-// algorithm is Ed25519, which is not post-quantum. A receipt speaks for the
+// algorithm is Ed25519, which is not post-quantum, so the enclave also
+// countersigns every receipt with ML-DSA-65 (see pq.go). A receipt speaks for the
 // CPU enclave (TDX); GPU evidence lives in the attest-v1 document that the
 // receipt key's quote belongs to, not in the receipt.
 package air
