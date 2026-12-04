@@ -2,12 +2,12 @@
    navy ink, one orange accent, square 2px controls. System fonts only: these
    pages load nothing from anywhere but this enclave. */
 :root{
-  --paper:#f7f8fa;--paper-2:#eceff4;--ink:#131e2a;--ink-2:#24344f;--muted:#55627a;--rule:#d5dbe5;
+  --paper:#f7f8fa;--paper-2:#eceff4;--ink:#131e2a;--ink-2:#24344f;--muted:#55627a;--rule:#d5dbe5;--field:#8792a6;
   --accent:#fd5000;--accent-ink:#b83a00;--ok:#3f6212;--danger:#a4161a;--card:#fff;--code:#0b1529;--code-ink:#e8edf5;
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root{
-  --paper:#0e1622;--paper-2:#172233;--ink:#e8edf5;--ink-2:#c9d3e3;--muted:#93a1b8;--rule:#2a3a52;
+  --paper:#0e1622;--paper-2:#172233;--ink:#e8edf5;--ink-2:#c9d3e3;--muted:#93a1b8;--rule:#2a3a52;--field:#66758d;
   --accent:#ff6a1f;--accent-ink:#ff8a4c;--ok:#a3d977;--danger:#ff7b7f;--card:#131d2c;--code:#060c16;--code-ink:#e8edf5;
   color-scheme:dark;
 }}
@@ -34,7 +34,7 @@ p{margin:0}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .key{background:var(--code);color:var(--code-ink);padding:14px;border-radius:2px;word-break:break-all;font-size:14px;user-select:all}
 label{font-weight:500;font-size:14px}
-input[type=password],input[type=text],input[type=number],textarea,select{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--rule);background:var(--card);color:var(--ink);border-radius:2px;font:inherit}
+input[type=password],input[type=text],input[type=number],textarea,select{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--field);background:var(--card);color:var(--ink);border-radius:2px;font:inherit;font-size:max(16px,1em)}
 textarea{resize:vertical}
 .check{display:flex;gap:10px;align-items:flex-start;font-weight:400}
 .check input{margin-top:4px;width:18px;height:18px}
@@ -53,4 +53,4 @@ textarea{resize:vertical}
 .compose{display:flex;flex-direction:column;gap:10px;position:sticky;bottom:0;background:var(--paper);padding:12px 0}
 .meta{font:12px ui-monospace,Menlo,monospace;color:var(--muted)}
 .tickrow{margin-top:28px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

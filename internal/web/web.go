@@ -1,7 +1,7 @@
 // Package web serves the two pages the enclave itself hosts:
 //
 //   - /keys/new makes a customer key in the browser (WebCrypto) and hands only
-//     its SHA-256 and a 6-character label to the console window. Its Content
+//     its SHA-256 to the console window. Its Content
 //     Security Policy forbids every network request, so the key cannot leave
 //     the page even through a script fault.
 //   - /playground chats with the model using a key the customer pastes. The
@@ -23,8 +23,11 @@ var files embed.FS
 // ConsoleOrigin is the only window the New Key page will hand a key hash to.
 const ConsoleOrigin = "https://console.vgallant.ai"
 
+// Trusted Types with no policy: the pages write text and elements only, so
+// no string can ever become HTML or script.
 const baseCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-	"form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+	"form-action 'none'; frame-ancestors 'none'; base-uri 'none'; " +
+	"require-trusted-types-for 'script'; trusted-types 'none'"
 
 // Page serves one page. keyPage pages may not make any network request and
 // keep their opener (the console window) so they can post the hash back.

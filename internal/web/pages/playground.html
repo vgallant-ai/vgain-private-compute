@@ -26,7 +26,7 @@
     <textarea id="system" rows="2" placeholder="Optional"></textarea>
   </section>
 
-  <section class="log" id="log" aria-live="polite"></section>
+  <section class="log" id="log" aria-label="Chat"></section>
 
   <section class="compose">
     <label for="input" class="sr">Message</label>
@@ -35,7 +35,7 @@
       <button class="btn" id="send" type="button">Send</button>
       <button class="btn ghost" id="stop" type="button" hidden>Stop</button>
       <button class="btn ghost" id="clear" type="button">Clear Chat</button>
-      <span class="meta" id="meta"></span>
+      <span class="meta" id="meta"></span><span class="sr" id="said" role="status"></span>
     </div>
     <p class="err" id="error" role="alert" hidden></p>
   </section>

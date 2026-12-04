@@ -1,5 +1,5 @@
 // New Key page. Makes "sk-ci-" + base64url(32 random bytes) with WebCrypto,
-// shows it once, and posts only {sha256, label} to the console window. The
+// shows it once, and posts only {sha256} to the console window. The
 // page's Content-Security-Policy has connect-src 'none': no fetch, XHR,
 // WebSocket or beacon can leave it.
 "use strict";
@@ -8,7 +8,7 @@
   const $ = (id) => document.getElementById(id);
   const b64url = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-  let key = "", fp = "", label = "";
+  let key = "", fp = "";
 
   function fail(msg) { const e = $("error"); e.textContent = msg; e.hidden = false; }
 
@@ -19,7 +19,6 @@
     key = "sk-ci-" + b64url(raw);
     raw.fill(0);
     fp = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
-    label = key.slice(6, 12);
     $("key").textContent = key;
     $("copy").disabled = false;
   }
@@ -31,7 +30,6 @@
   $("saved").addEventListener("change", (e) => { $("register").disabled = !e.target.checked || !key; });
   function manual() {
     $("fp").textContent = fp;
-    $("label").textContent = label;
     $("manual").hidden = false;
   }
   // The console answers {type:"vpc-key-ack", sha256} once it has stored the
@@ -51,7 +49,7 @@
     if (!opener || opener.closed) { manual(); return; }
     // targetOrigin pins delivery: the browser drops the message unless the
     // opener is the console.
-    opener.postMessage({ type: "vpc-key-registered", sha256: fp, label }, CONSOLE);
+    opener.postMessage({ type: "vpc-key-registered", sha256: fp }, CONSOLE);
     $("register").disabled = true;
     clearTimeout(waiting);
     waiting = setTimeout(() => { $("register").disabled = false; manual(); }, 8000);

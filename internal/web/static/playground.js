@@ -20,11 +20,14 @@
   function addText(d, text) { const t = document.createElement("div"); t.textContent = text; d.append(t); return t; }
   function fail(msg) { const e = $("error"); e.textContent = msg; e.hidden = !msg; }
   function busy(on) { $("send").disabled = on; $("stop").hidden = !on; }
+  // Screen readers hear one line when an answer ends, not every token:
+  // the log is not a live region.
+  function say(msg) { $("said").textContent = msg; }
 
   async function send() {
     const key = $("key").value.trim();
     const text = $("input").value.trim();
-    fail("");
+    fail(""); say("");
     if (!key) { fail("Paste your API key first."); return; }
     if (!text) return;
     $("input").value = "";
@@ -95,9 +98,10 @@
       }
       msgs.push({ role: "assistant", content: full });
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
+      say("Answer ready.");
       $("meta").textContent = (usage ? usage.prompt_tokens + " in · " + usage.completion_tokens + " out · " : "") + secs + " s" + (slot ? " · GPU " + slot : "");
     } catch (e) {
-      if (e.name === "AbortError") { msgs.push({ role: "assistant", content: full }); $("meta").textContent = "Stopped."; }
+      if (e.name === "AbortError") { msgs.push({ role: "assistant", content: full }); $("meta").textContent = "Stopped."; say("Stopped."); }
       else { msgs.pop(); out.remove(); fail(e.message); }
     } finally {
       ctl = null;
