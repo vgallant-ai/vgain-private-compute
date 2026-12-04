@@ -1,6 +1,11 @@
 // Playground. The key lives only in this closure's memory (never storage).
 // Requests go to /v1/chat/completions on this same origin (CSP connect-src
 // 'self'). Output is written as text, never as HTML.
+//
+// Every answer carries a signed AIR v1 receipt (docs/RECEIPTS.md); on a
+// stream it is the comment line ": air-receipt <base64url>" before [DONE].
+// The page keeps the exact request and stream bytes of each answer, because
+// the receipt's hashes are over those bytes, so they can be saved with it.
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -8,6 +13,10 @@
   if ($("host") && location.host) $("host").textContent = location.host;
   const msgs = [];
   let ctl = null;
+  // The browser verifier, built from github.com/vgallant-ai/vgain-attest.
+  // The receipt goes after "#", which a browser never sends to a server.
+  const VERIFIER = "https://vgallant-ai.github.io/vgain-attest/";
+  const MARK = ": air-receipt ";
 
   function bubble(role) {
     const d = document.createElement("div");
@@ -25,6 +34,41 @@
   // Screen readers hear one line when an answer ends, not every token:
   // the log is not a live region.
   function say(msg) { $("said").textContent = msg; }
+
+  function save(name, parts, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(parts, { type }));
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  // The receipt line under an answer: check it, or save what a dispute needs.
+  function receiptRow(out, rcpt, reqText, raw) {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+    const row = document.createElement("div");
+    row.className = "receipt";
+    const lab = document.createElement("span");
+    lab.textContent = "Signed Receipt";
+    const chk = document.createElement("a");
+    chk.href = VERIFIER + "#answer?receipt=" + rcpt;
+    chk.target = "_blank";
+    chk.rel = "noopener noreferrer";
+    chk.textContent = "Check This Answer";
+    const sr = document.createElement("span");
+    sr.className = "sr";
+    sr.textContent = " (opens in a new tab)";
+    chk.append(sr);
+    const b1 = document.createElement("button");
+    b1.type = "button"; b1.className = "lnkbtn"; b1.textContent = "Save Request";
+    b1.addEventListener("click", () => save("request-" + stamp + ".json", [reqText], "application/json"));
+    const b2 = document.createElement("button");
+    b2.type = "button"; b2.className = "lnkbtn"; b2.textContent = "Save Answer";
+    b2.title = "The answer exactly as received, with its receipt";
+    b2.addEventListener("click", () => save("answer-" + stamp + ".sse", raw, "text/event-stream"));
+    row.append(lab, chk, b1, b2);
+    out.append(row);
+  }
 
   async function send() {
     const key = $("key").value.trim();
@@ -45,6 +89,7 @@
       chat_template_kwargs: { enable_thinking: $("think").checked },
       messages: ($("system").value.trim() ? [{ role: "system", content: $("system").value.trim() }] : []).concat(msgs),
     };
+    const reqText = JSON.stringify(body);
     const out = bubble("assistant");
     let reasonBox = null, reasonText = null;
     const answer = addText(out, "");
@@ -56,7 +101,7 @@
       const r = await fetch("/v1/chat/completions", {
         method: "POST", signal: ctl.signal, cache: "no-store", credentials: "omit",
         headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
-        body: JSON.stringify(body),
+        body: reqText,
       });
       const slot = r.headers.get("X-Vpc-Slot");
       if (!r.ok) {
@@ -66,15 +111,18 @@
       }
       const rd = r.body.getReader();
       const dec = new TextDecoder();
-      let buf = "", usage = null;
+      let buf = "", usage = null, rcpt = "";
+      const raw = [];
       for (;;) {
         const { value, done } = await rd.read();
         if (done) break;
+        raw.push(value);
         buf += dec.decode(value, { stream: true });
         let i;
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const ev = buf.slice(0, i); buf = buf.slice(i + 2);
           for (const line of ev.split("\n")) {
+            if (line.startsWith(MARK)) { rcpt = line.slice(MARK.length).trim(); continue; }
             if (!line.startsWith("data:")) continue;
             const data = line.slice(5).trim();
             if (data === "[DONE]") continue;
@@ -99,6 +147,7 @@
         }
       }
       msgs.push({ role: "assistant", content: full });
+      if (/^[A-Za-z0-9_-]+$/.test(rcpt)) receiptRow(out, rcpt, reqText, raw);
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       say("Answer ready.");
       $("meta").textContent = (usage ? usage.prompt_tokens + " in · " + usage.completion_tokens + " out · " : "") + secs + " s" + (slot ? " · GPU " + slot : "");

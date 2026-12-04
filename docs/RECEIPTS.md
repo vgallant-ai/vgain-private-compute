@@ -163,6 +163,16 @@ passed with a waiver, for example a test enclave's receipt accepted with
 `-allow-evaluation`. Add `-nonce <hex>` to require your `AIR-Nonce`,
 `-max-age 24h` to refuse older receipts, and `-json` for a result to file.
 
+The same checks run in your browser at
+[vgallant-ai.github.io/vgain-attest](https://vgallant-ai.github.io/vgain-attest/#answer):
+paste the receipt, add the request and answer files, and save the document
+and the result it shows. Every answer in the Playground has a **Check This
+Answer** link that opens it with the receipt filled in, and **Save Request**
+and **Save Answer** for the exact bytes the receipt covers. The page is a
+convenience: it cannot see which certificate your connection used, and you
+trust the code GitHub Pages serves (its README says how to check that). For
+records you rely on, run `vgain-attest` yourself.
+
 The receipt key is bound the same way as the TLS key, with the attest-v1
 formula of [VERIFY.md](VERIFY.md) Step 2 and a nonce anyone can recompute.
 So one quote, signed by the CPU, covers the enclave's TLS key, its receipt

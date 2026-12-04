@@ -52,5 +52,9 @@ textarea{resize:vertical}
 .msg details{margin-bottom:8px;color:var(--muted);font-size:14px}
 .compose{display:flex;flex-direction:column;gap:10px;position:sticky;bottom:0;background:#fff;padding:12px 0}
 .meta{font:12px ui-monospace,Menlo,monospace;color:var(--muted)}
+.receipt{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:10px;padding-top:8px;border-top:1px solid var(--rule);font-size:13px;color:var(--muted);white-space:normal}
+.receipt a,.lnkbtn{color:var(--ink);font:inherit;text-decoration:underline;text-underline-offset:2px}
+.lnkbtn{background:none;border:0;padding:0;cursor:pointer}
+.receipt a:hover,.lnkbtn:hover{color:var(--accent-ink)}
 .tickrow{margin-top:28px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
