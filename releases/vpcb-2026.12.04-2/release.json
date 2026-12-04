@@ -1,11 +1,11 @@
 {
- "release": "vpcb-2026.12.04-1",
+ "release": "vpcb-2026.12.04-2",
  "kind": "broker",
- "deploy": "deploy/out/vpcb-2026.12.04-1-broker-prod",
- "source_commit": "d02a69df262830ac3d16938f99aae0d25a7cfd39",
+ "deploy": "deploy/out/vpcb-2026.12.04-2-broker-prod",
+ "source_commit": "1040a7f76c0c5ba800d77b3d92c0aa1ab1442f3f",
  "td": {
   "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
-  "mr_config_id": "27fff3d5c0fbccc3801cba35f4cf5785693379c904291ccb0b7025dc3fcea3443c05cc3b55938512f6f852a2c3ee4c0d",
+  "mr_config_id": "d6f8a0ecfb507103ec9c8028c671e95929756674b68b8066e9e39fe3b1d7e3ae196fb4252883d92880b32b5d4cf3df68",
   "rtmr_0": "4f60e53f5648f254f29d533ce3c4d57ea1a3ae13082466e560b793d6231744a6c1f2b5ee4c1016c52f4ab1ebe611a7c9",
   "rtmr_1": "cbfbcb1e03f2d7d7c7ce3029bf1d6bdd3490652ec33d4ee61f0986255e6ee28184b47ecec29c6036167b601362746948",
   "rtmr_2": "2b568053c5e76702695e8dc576bba6fb1e81282e3b0f210287c826af1acaf5368e8090834ed92c2c51cf0b70d665133d",

@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.03-8"
-	nextRel    = "vpc-2026.12.04-1" // recorded with brokerRel before it is deployed
-	brokerRel  = "vpcb-2026.12.04-1"
+	replicaRel = "vpc-2026.12.04-1"
+	nextRel    = "vpc-2026.12.04-3" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.04-2"
 	trusteeRel = "vpct-2026.12.03-4"
 )
 
