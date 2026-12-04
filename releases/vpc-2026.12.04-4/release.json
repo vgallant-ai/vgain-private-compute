@@ -1,0 +1,15 @@
+{
+ "release": "vpc-2026.12.04-4",
+ "kind": "replica",
+ "deploy": "deploy/out/vpc-2026.12.04-4-slots-prod",
+ "source_commit": "8e812d46b114848a880e02895b2ca99d177e1cc7",
+ "td": {
+  "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
+  "mr_config_id": "959b6ee274b2759ceba678dcadfdeb54fa03d80d6b44c015d8f17d5e5609b46d2b64bdd7bdb9b8ea8fd34bf6785dd397",
+  "rtmr_0": "7bf57f2bf5ead40047567c37d76726537b33fabd1ac4edf995c13ed39c83696ba1983695a98ef8fe6cf8e6df92ff0683",
+  "rtmr_1": "97fa8ac275f656b876de7c68709608bfe6ace60b58a3b8fb6e990c15bd8711ce8807ed86956f39b62afb9a9daee80227",
+  "rtmr_2": "48c95d5f54edaf33da2c8b9d172c16f245429567f7fc55a40d424c2e0068af957a4125821ffa6c348e102f49d32b515f",
+  "td_attributes": "0000001000000000",
+  "source": "from its dry run (4 Dec 2026), before deployment: MRCONFIGID is the SHA-384 of the committed initdata; MRTD and RTMR0-2 are fixed by Kata 4.4.0 for this TD size, as in release vpc-2026.12.04-3"
+ }
+}
