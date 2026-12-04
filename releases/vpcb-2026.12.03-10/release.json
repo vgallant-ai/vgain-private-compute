@@ -1,15 +1,15 @@
 {
- "release": "vpcb-2026.12.03-9",
+ "release": "vpcb-2026.12.03-10",
  "kind": "broker",
- "deploy": "deploy/out/vpcb-2026.12.03-9-broker-prod",
- "source_commit": "3b66d339ea2304f5b41eb7ee385c20f7f5e1c919",
+ "deploy": "deploy/out/vpcb-2026.12.03-10-broker-prod",
+ "source_commit": "479174b3895d6c3d16a5dfd7db127b5f662dcece",
  "td": {
   "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
-  "mr_config_id": "b35a53207af8669a56cdbc148c91d7944446b8ef546c78d562e17396257b9273a636090810aa4c655a93c91b080ec381",
+  "mr_config_id": "b57075bdc30d092a26bfc3caa545c3f68cad2f263ab14196a933c9c9ae6245d6b6fa2b48b62dcbc13eca4c98a157b438",
   "rtmr_0": "4f60e53f5648f254f29d533ce3c4d57ea1a3ae13082466e560b793d6231744a6c1f2b5ee4c1016c52f4ab1ebe611a7c9",
   "rtmr_1": "cbfbcb1e03f2d7d7c7ce3029bf1d6bdd3490652ec33d4ee61f0986255e6ee28184b47ecec29c6036167b601362746948",
   "rtmr_2": "2b568053c5e76702695e8dc576bba6fb1e81282e3b0f210287c826af1acaf5368e8090834ed92c2c51cf0b70d665133d",
   "td_attributes": "0000001000000000",
-  "source": "read from the Intel-verified quote of the running enclave (3 Dec 2026); MRCONFIGID is also the SHA-384 of the committed initdata"
+  "source": "read from the Intel-verified quotes of both running enclaves (4 Dec 2026); MRCONFIGID is also the SHA-384 of the committed initdata"
  }
 }
