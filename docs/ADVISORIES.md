@@ -2,7 +2,7 @@
 
 This file covers what VGAIN Private Compute runs and where advisories for those parts come from. It says how they are watched and what to do when one is published, and records the current assessment of each one.
 
-Last full review: **3 Dec 2026**.
+Last full review: **4 Dec 2026**.
 
 ## What the Enclaves Run
 
@@ -57,15 +57,15 @@ Three sources have no feed the monitor can read, so they are checked by hand. Ch
 4. Raise `tdxq.MinTCBEvaluation` (broker and `vgain-attest`) and Trustee's `tcb_update_type`.
 5. Build new broker and Trustee releases. The standing `tcb-floor` alert stops once the floor equals Intel's newest evaluation.
 
-## Current Assessment (3 Dec 2026)
+## Current Assessment (4 Dec 2026)
 
 ### Intel
 
 | Item | State |
 |---|---|
-| TCB evaluation 22 (recovery 11 Aug 2026, IPU 2026.3) | **Not yet covered.** The platform is `OutOfDate` at evaluation 22. It needs an ASUS BIOS with TDX module 1.5.34 and microcode 20260811 (INTEL-SA-01419, INTEL-SA-01436). That is the owner's action. Until then the floor stays at 21 and the `tcb-floor` alert stands. |
+| TCB evaluation 22 (recovery 11 Aug 2026, IPU 2026.3) | **Not yet covered.** The platform is `OutOfDate` at evaluation 22 (INTEL-SA-01419, INTEL-SA-01436). It needs a BIOS that carries microcode 0x01000434 or later and a TDX module at SVN 9 or later. ASUS BIOS 0901 is not enough: its microcode is 0x01000423. Until a BIOS that meets both is published and installed, the floor stays at 21 and the `tcb-floor` alert stands. |
 | TCB evaluation 21 (recovery 10 Feb 2026, IPU 2026.1) | Covered. The quote floor is 21. |
-| Host PCCS data | **Expired since 20–21 Nov**, and its nightly refresh from Intel PCS has not run since 22 Oct. No checker reads it: all of them fetch from Intel PCS and reject expired data. Quote making uses its PCK certificates, which are still valid. The monitor now alerts on this. |
+| Host PCCS data | Refreshed from Intel PCS on 4 Dec 2026; its TCB info and QE identity are next due on 3 Jan 2027. It had expired on 20–21 Nov. No checker reads it: all of them fetch from Intel PCS and reject expired data. The monitor alerts 7 days before it is due. |
 
 ### Kata Containers (all fixed in the running 4.4.0)
 
@@ -84,7 +84,21 @@ Three sources have no feed the monitor can read, so they are checked by hand. Ch
 | Advisory | Severity | Here |
 |---|---|---|
 | Trustee GHSA-648p-m5gr-58x4 (TPM PCR selection rebinding) | high | **Not affected.** It is in Trustee's TPM verifier. The `vpc-trustee` front refuses every TEE but `tdx` and `nvidia` (`cmd/vpc-trustee/main.go`), so TPM evidence never reaches the Attestation Service. Take v0.24.0 with the next Trustee release anyway. |
+| Trustee GHSA-49mc-2q77-m99x, CVE-2025-61779 (KBS attestation-policy endpoint without authentication) | high | **Not affected.** Fixed in Trustee v0.15.0; we run v0.23.0. We also run only the Attestation Service, not the KBS. |
+| Trustee GHSA-7jc6-j236-vvjw, CVE-2024-51997 (attestation token's `jwk` replaceable) | high | **Not affected.** Fixed in v0.8.2; we run v0.23.0. |
 | guest-components GHSA-84rc-2q4r-45pc (image-rs hardlink path escape) | medium | **Fixed.** image-rs v0.20.0 is an ancestor of `095f5c04`, the commit Kata 4.4.0 ships. It also needs a hostile image layer, and our images are ours and pinned by digest. |
+
+### Our Own Code (Review of 4 Dec 2026)
+
+A security review of this repository found the issues below. All are fixed in replica release `vpc-2026.12.04-1` and the broker release built with it. Earlier replica releases are retired from the broker's accept list as the new ones roll out.
+
+| Issue | Fix |
+|---|---|
+| A replica accepted any certificate chain for its own key, signed by any CA. | The chain must verify to a pinned public CA root (ISRG Root X1, X2, YE, YR; GTS Root R1–R4) for every name (`internal/tlsid`). |
+| A replica forwarding to a peer checked the peer's measurements but not its TD attributes, so a debug-mode TD of the same release would pass. | Debug-mode peers are refused, TD attributes and XFAM must match, and the peer quote is appraised with the full Intel DCAP chain at the TCB floor (`internal/home`, `cmd/vpc-term`). |
+| Callers without a key shared one attestation allowance, so junk requests could use it up for everyone. | Malformed requests are refused before they spend any allowance, and keyless callers are limited per source address. |
+| A replica that restarted accepted a signed key list older than its start, up to the list's lifetime. | A list issued before the enclave started (2 minutes allowed for clock skew) is refused (`internal/keylist`). |
+| Nothing in the measured image stopped a replica from serving with its GPU outside CC mode `on`. | The entry point refuses to start unless the GPU is in CC mode `on`. |
 
 ### go-tdx-guest and NVIDIA nvtrust
 
