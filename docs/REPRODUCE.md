@@ -10,9 +10,10 @@ Results of each run: [Results](#results).
 |---|---|---|
 | Source | The release names a commit. Each image carries it in `/opt/vpc/SOURCE_COMMIT`. | 1 |
 | Go programs (`vpc-term`, `vpc-broker`, `vpc-trustee`) | They rebuild **byte for byte** from that commit. | 2 |
-| The replica's Python packages | Every file equals a file of a **published wheel**. The only exceptions are the three files `image/vllm-cc-fixes.patch` changes, and those equal the wheel's files plus the patch. | 3 |
+| The replica's base (from `vpc-2026.12.05-1`) | The image's lower layers **are the vLLM project's published image**, pinned by digest, unchanged. The layers on top add only what the Dockerfile says. | 3 |
+| The replica's Python packages | From `vpc-2026.12.05-1`: every file equals the vLLM image's own, except the one file `image/vllm-cc-fixes.patch` changes, which equals the vLLM image's file plus the patch. Earlier releases: every file equals a file of a **published wheel**, except the three files the patch changed then. | 3 |
 | Bytecode | Every `.pyc` holds the compiled code of the source beside it. | 3 |
-| The rest of the replica image | The interpreter is a published CPython build. OS packages come from Ubuntu's archive on a pinned Ubuntu base. The CUDA home is the symlinks in `image/cudahome.links`. | 4 |
+| The rest of the replica image | OS packages added by the Dockerfile come from Ubuntu's signed archive and match their checksums. The profile and helpers equal the source. Earlier releases: the interpreter is a published CPython build, the base is a pinned Ubuntu image, and the CUDA home is the symlinks in `image/cudahome.links`. | 4 |
 | Trustee's Attestation Service | It is CoCo's own published image for Trustee v0.23.0, pinned by digest. | 5 |
 | Agent policy and initdata | They regenerate **byte for byte** from the image digests. | 6 |
 | MRCONFIGID | It is the SHA-384 of `initdata.measured.toml`. It equals the release record, the signed manifest and the quote. | 6 |
@@ -24,12 +25,12 @@ Results of each run: [Results](#results).
 - `releases/<release>/release.json`: the kind (replica, broker or trustee), its deploy directory, the source commit and the measurements a quote must carry.
 - `deploy/out/<release>-<kind>-prod/`: the workload as applied, with images pinned by digest (`<kind>.yaml`), the policy inputs (`settings/`, `initdata.toml`) and the initdata the quote measures (`initdata.measured.toml`).
 - The release manifest, signed by our GitHub Actions release workflow on a GitHub-hosted runner and logged in the public Rekor log. Get and check it as in [VERIFY.md Step 3](VERIFY.md#step-3-get-the-release-manifest-and-check-its-signature).
-- For a replica, `releases/<release>/wheels.list`: the published wheel of every Python package, with its URL and SHA-256.
+- For a replica up to `vpc-2026.12.04-4`, `releases/<release>/wheels.list`: the published wheel of every Python package, with its URL and SHA-256. From `vpc-2026.12.05-1` the replica is built on the vLLM project's image, which `image/build-release.sh` names by digest (`BASE`) at the release's source commit.
 - For a broker, `releases/<release>/accept.json` and `trustee-accept.json`: the replica and Trustee measurements it may certify. They are inputs of its policy.
 
 ## What You Need
 
-- git, Python 3.12 with PyYAML, and Docker (or any tool that pulls an image by digest and copies files out of it).
+- git, Python 3.12 or later with PyYAML, and Docker (or any tool that pulls an image by digest and copies files out of it).
 - The Go that the release's `go.mod` names on its `go` line, such as Go 1.27.4. Releases whose `go.mod` says `go 1.26.0` were built with Go 1.26.5. With any Go 1.21 or later installed, `GOTOOLCHAIN=go1.27.4 go version` fetches that exact toolchain and checks it against Go's checksum database.
 - Kata Containers 4.4.0 tools: `kata-tools-static-4.4.0-amd64.tar.zst` from Kata's 4.4.0 release, SHA-256 `bec610d4e01eb97eb41f1f00848e44fdf0d3422a881b2b751abe867a656ee40b`. Unpack it and point `KATA_TOOLS` at its `opt/kata`. It carries `genpolicy` and `rules.rego` (SHA-256 `0dd95a1d9d194e8e2ce71ba5befb40c813475457b100c35d9f26a1dc77894d10`).
 - The release's images, which the deploy files name. They are public at `ghcr.io/vgallant-ai`.
@@ -44,7 +45,7 @@ git worktree add ../src $SRC
 grep -h 'image:' deploy/out/$REL-*-prod/*.yaml | sort -u
 ```
 
-Two checkouts serve two purposes. `../src` holds the release's source commit, which the image was built from. Its Go source, patch, profile and `cudahome.links` are the build inputs. The `vgain-private-compute` checkout holds the commit that recorded the release. Run the check tools (`image/*_check.py`, `image/fetch_wheels.py`) and `deploy/deploy.sh` from here, and the commands below assume this directory. A release is recorded after it is deployed, so `$SRC` is an earlier commit.
+Two checkouts serve two purposes. `../src` holds the release's source commit, which the image was built from. Its Go source, patch, profile and `build-release.sh` (which names the base image) are the build inputs; for releases up to `vpc-2026.12.04-4`, so is `cudahome.links`. The `vgain-private-compute` checkout holds the commit that recorded the release. Run the check tools (`image/*_check.py`, `image/fetch_wheels.py`) and `deploy/deploy.sh` from here, and the commands below assume this directory. A release is recorded after it is deployed, so `$SRC` is an earlier commit.
 
 Take the image the release built, then copy files out of it without running it:
 
@@ -71,6 +72,67 @@ GOTOOLCHAIN=$GO go version -m /tmp/$P.image | head -3   # $GO, and the module ve
 The build flags remove everything that depends on the machine, the path or the time: `-trimpath` drops paths, `-buildvcs=false` drops the git state, and `-buildid=` drops the build ID. The modules are fixed by `go.sum`.
 
 ## Step 3. Check the Replica's Python Packages
+
+Releases from `vpc-2026.12.05-1` on are built on the vLLM project's own published image. Earlier replica releases ran a virtual environment installed from published wheels: for those, follow [Releases Up to vpc-2026.12.04-4](#releases-up-to-vpc-20261204-4).
+
+### Releases From vpc-2026.12.05-1
+
+`image/build-release.sh` names the vLLM image by digest (`BASE`). The Dockerfile adds four layers on top of it: two Ubuntu packages, `/opt/vpc`, the one patched vLLM file, and that file's bytecode. One local change sits on top of vLLM: `image/vllm-cc-fixes.patch`, which you can read in the repository.
+
+The image's lower layers are the vLLM image's layers, unchanged. Docker identifies each layer by the SHA-256 of its content:
+
+```sh
+BASE=$(sed -n 's/^BASE=${BASE:-\(.*\)}$/\1/p' ../src/image/build-release.sh)
+docker pull "$BASE"
+L() { docker image inspect "$1" --format '{{range .RootFS.Layers}}{{println .}}{{end}}' | grep .; }
+N=$(L "$BASE" | wc -l)
+diff <(L "$BASE") <(L "$IMG" | head -n $N) && echo "same $N base layers"
+L "$IMG" | tail -n +$((N + 1))                        # the four added layers
+docker history --no-trunc "$IMG" | head -8             # the Dockerfile steps that made them
+```
+
+To see every file the four added layers hold, read them from the registry without Docker:
+
+```sh
+R=vgallant-ai/vpc-replica
+T=$(curl -s "https://ghcr.io/token?scope=repository:$R:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -s -H "Authorization: Bearer $T" -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json' \
+  https://ghcr.io/v2/$R/manifests/${IMG#*@} \
+  | python3 -c 'import json,sys; print(*[l["digest"] for l in json.load(sys.stdin)["layers"][int(sys.argv[1]):]], sep="\n")' $N \
+  | while read -r b; do echo "== $b"; curl -sL -H "Authorization: Bearer $T" https://ghcr.io/v2/$R/blobs/$b | tar -tzv; done
+```
+
+The Python packages equal the vLLM image's, file for file, except the patched one. `record_check.py` checks every file against the hashes in its package's `RECORD`. Run it in both images and compare:
+
+```sh
+SP=/usr/local/lib/python3.14/dist-packages
+chk() { docker run --rm --network none --entrypoint python3 -v "$PWD/image/record_check.py:/x/record_check.py:ro" "$1" -I /x/record_check.py $SP | sort; }
+diff <(chk "$BASE") <(chk "$IMG")
+```
+
+The only line it prints is the patched file:
+
+```
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/conf_compute_utils.py
+```
+
+That file is the vLLM image's file with the patch applied:
+
+```sh
+F=vllm/v1/conf_compute_utils.py
+B=$(docker create "$BASE"); docker cp $B:$SP/$F - | tar -xO > /tmp/ccu.py; docker rm $B
+patch /tmp/ccu.py < ../src/image/vllm-cc-fixes.patch
+docker cp $C:$SP/$F - | tar -xO | cmp - /tmp/ccu.py && echo "vLLM's file plus the patch"
+```
+
+Python runs bytecode from `__pycache__` instead of the source when the bytecode's header says it is current. The header does not prove which code is inside, so compile each source again with the image's own interpreter and compare:
+
+```sh
+docker run --rm --network none --entrypoint python3 -v "$PWD/image/pyc_check.py:/x/pyc_check.py:ro" "$IMG" \
+  -I /x/pyc_check.py $SP /usr/lib/python3.14          # "… bytecode files checked, 0 problems"
+```
+
+### Releases Up to vpc-2026.12.04-4
 
 The replica runs vLLM in a Python virtual environment. Every package in it was installed from a published wheel. One local change sits on top: `image/vllm-cc-fixes.patch`, which you can read in the repository.
 
@@ -115,6 +177,24 @@ Python runs bytecode from `__pycache__` instead of the source when the bytecode'
 ```
 
 ## Step 4. Check the Rest of the Replica Image
+
+### Releases From vpc-2026.12.05-1
+
+The interpreter, CUDA and everything else below `/opt/vpc` come from the vLLM image's layers, which Step 3 showed are unchanged.
+
+**OS packages.** The Dockerfile installs `cryptsetup-bin` and `dmsetup` from Ubuntu's main archive, checked against Ubuntu's archive key, and records every installed version in `/opt/vpc/PACKAGES`:
+
+```sh
+docker cp $C:/opt/vpc/PACKAGES - | tar -xO | grep -E '^(cryptsetup-bin|dmsetup|libpopt0)='
+docker run --rm --network none --entrypoint dpkg "$IMG" --verify \
+  | grep -vE '^missing +(/usr/share/(man|doc|locale)/|/var/(cache|lib|log)/apt)'   # prints nothing
+```
+
+`dpkg --verify` prints a line with `5` in its third column for any file whose content differs from the package's checksum, and there is none.
+
+**Serving profile and helpers.** As in the earlier releases below: `/opt/vpc/profile`, `/opt/vpc/entrypoint.sh` and `/opt/vpc/gpu_evidence.py` are copies of the source's `image/profile/`, `image/entrypoint.sh` and `image/gpu_evidence.py`. The image has no `/opt/vpc/cudahome` and no `/opt/vpc/cache`.
+
+### Releases Up to vpc-2026.12.04-4
 
 **Interpreter.** It is python-build-standalone release `20260814`, CPython 3.12.14, `install_only_stripped`, as uv installs it. Compare the copy from Step 3 with the published archive:
 
@@ -188,10 +268,11 @@ The SHA-384 equals `td.mr_config_id` in `releases/$REL/release.json`, the signed
 ## Known Limits
 
 - **Image digests are not byte-reproducible.** Docker's builder records file times and a creation time, so a rebuilt image gets another digest. That is why Steps 2–5 check the content of the image *at the digest the policy pins*, rather than rebuilding the digest.
-- **The replica's compiled-kernel cache** (`/opt/vpc/cache`, about 344 MB) is copied from a run of the same release in the debug twin, so the replica does not compile GPU kernels at every start. Those kernels are compiled for this GPU and are not rebuilt from source here. They run inside the measured image like the rest of it.
+- **The vLLM project's image is taken as published.** From `vpc-2026.12.05-1`, Step 3 shows that the replica adds nothing to that image beyond what the Dockerfile says. It does not rebuild the vLLM image itself. vLLM's own build installs a few compiled FlashInfer kernels that no package file list names; `record_check.py` reports them as `EXTRA` in the vLLM image and in ours alike.
+- **The replica's compiled-kernel cache** (`/opt/vpc/cache`, about 344 MB, releases up to `vpc-2026.12.04-4`; later ones carry none) is copied from a run of the same release in the debug twin, so the replica does not compile GPU kernels at every start. Those kernels are compiled for this GPU and are not rebuilt from source here. They run inside the measured image like the rest of it.
 - **MRTD and RTMR0–2 are read from quotes, not recomputed.** They are fixed by Kata 4.4.0's TD firmware, guest kernel and kernel command line, and are the same for every release of a kind. Recomputing them from Kata's published artifacts is not part of this procedure yet.
 - **OS packages are checked with `dpkg --verify`**, which compares each file with the checksums the package lists. It does not compare the files with the `.deb`s in Ubuntu's archive.
-- **The venv's own files** (`pyvenv.cfg`, the `bin/` scripts uv wrote) are not compared with anything. They are short text files to read.
+- **The venv's own files** (releases up to `vpc-2026.12.04-4`: `pyvenv.cfg`, the `bin/` scripts uv wrote) are not compared with anything. They are short text files to read.
 
 ## Results
 

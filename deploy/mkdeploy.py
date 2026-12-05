@@ -22,15 +22,14 @@ NS = "vpc"
 # The node that holds the model disks, Valkey and the entry point (base, as,
 # haproxy). Those objects are outside the enclaves and are not measured.
 NODE = os.environ.get("VPC_NODE", "")
-DISKS = {  # name: (loop device, size bytes, root hash, hash offset)  -- Modelwrap v0.3.0, G4
-    "main": ("/dev/loop60", 23960133632,
-             "389fca7f37a22251c824c995aa39a4554c1278d242cc273a773a785cd9c4129e", 23772930048),
-    "draft": ("/dev/loop61", 3879436288,
-              "e0c5999fbb5cf7a65cb249560a8d2f9eec732bc06afc3b5865a4aeee12ca023f", 3849117696),
+DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name)  -- Modelwrap v0.3.0
+    # Qwen/Qwen4-35B-A3B. The volume is named after the model, so the previous
+    # release's disks stay attached while the slots roll over one at a time.
+    "main": ("/dev/loop62", 114570850304, "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c", 113675751424, "vpc-q4main"),
 }
 # AIR receipts name the weights by repository@commit (model_version); the
 # hash they carry is DISKS["main"]'s root hash (model_hash).
-MODEL_VERSION = "RadixArk/Qwen3.8-27B-NVFP4-BF16-LMHead@009632fef96dd349150baa780c984e62e70e91fe"
+MODEL_VERSION = "Qwen/Qwen4-35B-A3B@849378c8db0d4537b7c6731738147378729d8920"
 VALKEY_IMAGE = "valkey/valkey:9.1.4-alpine@sha256:56729e68bdda139cbd3f6a2538683dc3523325fc5711ea1a379938f1b37893f0"
 # Kata TDX sizes the enclave statically: TD RAM = default_memory + limit.
 # The host bills the TD's private pages to the pod cgroup as the guest
@@ -46,17 +45,17 @@ def base():
     node = {"required": {"nodeSelectorTerms": [{"matchExpressions": [
         {"key": "kubernetes.io/hostname", "operator": "In", "values": [NODE]}]}]}}
     out = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NS}}]
-    for n, (dev, size, _, _) in DISKS.items():
+    for dev, size, _, _, n in DISKS.values():
         out.append({"apiVersion": "v1", "kind": "PersistentVolume",
-                    "metadata": {"name": f"vpc-{n}", "labels": {"app.kubernetes.io/part-of": "vpc"}},
+                    "metadata": {"name": n, "labels": {"app.kubernetes.io/part-of": "vpc"}},
                     "spec": {"capacity": {"storage": str(size)}, "volumeMode": "Block",
                              "accessModes": ["ReadOnlyMany"], "persistentVolumeReclaimPolicy": "Retain",
-                             "storageClassName": "", "claimRef": {"namespace": NS, "name": f"vpc-{n}"},
+                             "storageClassName": "", "claimRef": {"namespace": NS, "name": n},
                              "local": {"path": dev}, "nodeAffinity": node}})
         out.append({"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-                    "metadata": {"name": f"vpc-{n}", "namespace": NS},
+                    "metadata": {"name": n, "namespace": NS},
                     "spec": {"volumeMode": "Block", "accessModes": ["ReadOnlyMany"], "storageClassName": "",
-                             "volumeName": f"vpc-{n}", "resources": {"requests": {"storage": str(size)}}}})
+                             "volumeName": n, "resources": {"requests": {"storage": str(size)}}}})
     out.append({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "valkey", "namespace": NS},
                 "spec": {"replicas": 1, "strategy": {"type": "Recreate"},
                          "selector": {"matchLabels": {"app": "valkey"}},
@@ -98,7 +97,9 @@ def slots(image, release, pub, twin):
         # the twin may be certified by staging brokers (production replicas
         # take only the public roots, vpc-term's default)
         env.append({"name": "VPC_CA_ROOTS", "value": "public,staging"})
-    for n, (_, _, root, off) in DISKS.items():
+    # requests let through to the engine at once: vLLM's --max-num-seqs (serve.sh)
+    env.append({"name": "VPC_MAX_RUNNING", "value": "64"})
+    for n, (_, _, root, off, _) in DISKS.items():
         env += [{"name": f"VPC_{n.upper()}_ROOTHASH", "value": root},
                 {"name": f"VPC_{n.upper()}_HASHOFFSET", "value": str(off)}]
     env += [{"name": "VPC_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
@@ -117,8 +118,7 @@ def slots(image, release, pub, twin):
                                     "securityContext": {"privileged": True},
                                     "env": env,
                                     "ports": [{"name": "https", "containerPort": 8443}],
-                                    "volumeDevices": [{"name": "main", "devicePath": "/dev/vpc-main"},
-                                                      {"name": "draft", "devicePath": "/dev/vpc-draft"}],
+                                    "volumeDevices": [{"name": n, "devicePath": f"/dev/vpc-{n}"} for n in DISKS],
                                     "volumeMounts": [{"name": "valkey-auth", "mountPath": "/run/vpc/valkey",
                                                       "readOnly": True}],
                                     "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/healthz",
@@ -127,8 +127,7 @@ def slots(image, release, pub, twin):
                                     "resources": {"limits": {"cpu": "16", "memory": TD_LIMIT, "nvidia.com/pgpu": "1"},
                                                   "requests": {"cpu": "4", "memory": TD_LIMIT,
                                                                "nvidia.com/pgpu": "1"}}}],
-                    "volumes": [{"name": "main", "persistentVolumeClaim": {"claimName": "vpc-main"}},
-                                {"name": "draft", "persistentVolumeClaim": {"claimName": "vpc-draft"}},
+                    "volumes": [*({"name": n, "persistentVolumeClaim": {"claimName": d[4]}} for n, d in DISKS.items()),
                                 {"name": "valkey-auth", "secret": {"secretName": "valkey-auth",
                                                                     "items": [{"key": "password", "path": "password"}]}}]}}
     return [{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": name, "namespace": NS},

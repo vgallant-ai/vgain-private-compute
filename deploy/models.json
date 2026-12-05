@@ -19,6 +19,14 @@
    "pack_schema": "1",
    "fingerprint": "e0c5999fbb5cf7a65cb249560a8d2f9eec732bc06afc3b5865a4aeee12ca023f_3849117696_65c92dac-6f53-5f29-97a9-60c35fdcf353",
    "size_bytes": 3879436288
+  },
+  {
+   "role": "main",
+   "hf_repo": "Qwen/Qwen4-35B-A3B",
+   "hf_commit": "849378c8db0d4537b7c6731738147378729d8920",
+   "pack_schema": "1",
+   "fingerprint": "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c_113675751424_6635deff-c3a8-5dee-8522-84cbae8c767e",
+   "size_bytes": 114570850304
   }
  ]
 }
