@@ -55,7 +55,7 @@ chk "$REG:$REL" > "$OUT/record_check.out"
 dif=$(diff "$OUT/record_check.base" "$OUT/record_check.out" | grep '^[<>]' || true)
 want="> MOD $(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2) $FIX"
 [ "$dif" = "$want" ] || { echo "UNEXPECTED DIFFERENCES:"; echo "$dif"; exit 1; }
-grep -c '^MOD\|^MISSING' "$OUT/record_check.base" | sed 's/^/vLLM image: changed or missing files vs RECORD: /'
+echo "vLLM image: changed or missing files vs RECORD: $(grep -c '^MOD\|^MISSING' "$OUT/record_check.base" || true)"
 docker run --rm --network none --entrypoint python3 "$REG:$REL" -I -c "import pynvml, vllm; print('imports ok', vllm.__version__)"
 docker run --rm --network none --entrypoint bash "$REG:$REL" -c 'veritysetup --version; dmsetup --version | head -1'
 docker push "$REG:$REL" | tail -2
