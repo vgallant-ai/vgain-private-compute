@@ -1,10 +1,13 @@
 #!/bin/bash
-# Attach the two Modelwrap disks read-only at fixed loop numbers, so the local
+# Attach the Modelwrap disks read-only at fixed loop numbers, so the local
 # PersistentVolumes can name them. Run at boot by vpc-model-loops.service.
 # Each disk is checked again inside every enclave by dm-verity against the
 # root hash in its measured policy; read-only here is defence in depth.
 #   /dev/loop60  main   /srv/vpc/models/main.mpk
 #   /dev/loop61  draft  /srv/vpc/models/draft.mpk
+#   /dev/loop62  main   /srv/vpc/models/q4main.mpk  (Qwen4-35B-A3B, from vpc-2026.12.05-1)
+# Loops 60 and 61 hold the Qwen3.8 disks of earlier releases, so a slot can
+# still roll back to one of them.
 set -euo pipefail
 attach() { # number file
   local dev=/dev/loop$1
@@ -22,3 +25,4 @@ except OSError as e:
 }
 attach 60 /srv/vpc/models/main.mpk
 attach 61 /srv/vpc/models/draft.mpk
+attach 62 /srv/vpc/models/q4main.mpk
