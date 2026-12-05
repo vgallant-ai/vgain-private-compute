@@ -200,13 +200,17 @@ type GPURules struct {
 	TrusteeGPUPolicy string   `json:"trustee_gpu_policy_sha256"`
 }
 
-// Models is deploy/models.json.
+// Models is deploy/models.json: every model disk a recorded replica release
+// uses, each with its role (the VPC_<ROLE>_ROOTHASH it is pinned by). A
+// release's disks are the entries whose fingerprints match the roots its
+// policy pins; entries of other releases are left out of its manifest.
 type Models struct {
 	Modelwrap struct {
 		Version string `json:"version"`
 		SHA256  string `json:"sha256"`
 	} `json:"modelwrap"`
-	Disks map[string]struct {
+	Disks []struct {
+		Role        string `json:"role"`
 		Repo        string `json:"hf_repo"`
 		Commit      string `json:"hf_commit"`
 		PackSchema  string `json:"pack_schema"`
@@ -558,21 +562,38 @@ func modelDisks(repo string, env map[string]string) ([]ModelDisk, error) {
 	if m.Modelwrap.Version == "" || !isHex(m.Modelwrap.SHA256, 64) {
 		return nil, errors.New("deploy/models.json: modelwrap version and sha256 required")
 	}
-	roles := make([]string, 0, len(m.Disks))
-	for r := range m.Disks {
-		roles = append(roles, r)
+	seen := map[string]bool{}
+	for _, d := range m.Disks {
+		parts := strings.Split(d.Fingerprint, "_")
+		if d.Role == "" || strings.ToLower(d.Role) != d.Role || len(parts) != 3 || !isHex(parts[0], 64) {
+			return nil, fmt.Errorf("deploy/models.json: disk %q: role and fingerprint <root>_<hash offset>_<uuid> required", d.Role)
+		}
+		if seen[d.Fingerprint] {
+			return nil, fmt.Errorf("deploy/models.json: fingerprint %s listed twice", d.Fingerprint)
+		}
+		seen[d.Fingerprint] = true
+	}
+	var roles []string
+	for k := range env {
+		if r, ok := strings.CutSuffix(k, "_ROOTHASH"); ok && strings.HasPrefix(r, "VPC_") {
+			roles = append(roles, strings.ToLower(strings.TrimPrefix(r, "VPC_")))
+		}
 	}
 	sort.Strings(roles)
 	var out []ModelDisk
-	pinned := map[string]bool{}
 	for _, role := range roles {
-		d := m.Disks[role]
 		up := strings.ToUpper(role)
 		root, off := env["VPC_"+up+"_ROOTHASH"], env["VPC_"+up+"_HASHOFFSET"]
-		parts := strings.Split(d.Fingerprint, "_")
-		if root == "" || len(parts) != 3 || parts[0] != root || parts[1] != off {
-			return nil, fmt.Errorf("model disk %s: fingerprint %q does not match the measured root %q and offset %q", role, d.Fingerprint, root, off)
+		i := -1
+		for j, d := range m.Disks {
+			if parts := strings.Split(d.Fingerprint, "_"); d.Role == role && parts[0] == root && parts[1] == off {
+				i = j
+			}
 		}
+		if i < 0 {
+			return nil, fmt.Errorf("model disk %s: no deploy/models.json entry for it (each fingerprint does not match the measured root %q and offset %q)", role, root, off)
+		}
+		d := m.Disks[i]
 		o, err := strconv.ParseInt(off, 10, 64)
 		if err != nil || o <= 0 || d.SizeBytes <= o {
 			return nil, fmt.Errorf("model disk %s: hash offset %q and size %d", role, off, d.SizeBytes)
@@ -583,16 +604,9 @@ func modelDisks(repo string, env map[string]string) ([]ModelDisk, error) {
 		if d.Repo == "" || !isHex(d.Commit, 40) {
 			return nil, fmt.Errorf("model disk %s: deploy/models.json needs its Hugging Face repository and 40-hex commit", role)
 		}
-		pinned["VPC_"+up+"_ROOTHASH"] = true
-		md := ModelDisk{Role: role, Modelwrap: m.Modelwrap.Version,
+		out = append(out, ModelDisk{Role: role, Modelwrap: m.Modelwrap.Version,
 			ModelwrapSHA256: m.Modelwrap.SHA256, PackSchema: d.PackSchema, Fingerprint: d.Fingerprint,
-			VerityRoot: root, HashOffset: o, SizeBytes: d.SizeBytes, Repo: d.Repo, Commit: d.Commit}
-		out = append(out, md)
-	}
-	for k := range env {
-		if strings.HasSuffix(k, "_ROOTHASH") && !pinned[k] {
-			return nil, fmt.Errorf("the policy pins %s but deploy/models.json has no such disk", k)
-		}
+			VerityRoot: root, HashOffset: o, SizeBytes: d.SizeBytes, Repo: d.Repo, Commit: d.Commit})
 	}
 	return out, nil
 }

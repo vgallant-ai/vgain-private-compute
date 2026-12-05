@@ -1,53 +1,16 @@
-Confidential-computing fixes to vLLM, reviewed 2 Dec 2026. Three of the four
-fixes are here; the fourth, the num_cpu_chunks override in
-v1/kv_offload/cpu/spec.py, is left out because the profile never uses it. Apply with: cd site-packages/vllm && patch -p0 < this file.
+Confidential-computing fix to vLLM, reviewed 2 Dec 2026 and carried to the
+vLLM image of release vpc-2026.12.05 (vLLM f247de72b) unchanged. The other
+fixes of 2 Dec were to the host-memory tier, which this profile does not use.
+build-release.sh applies it to the vLLM image's own copy of the file.
 
---- v1/conf_compute_utils.py
-+++ v1/conf_compute_utils.py
+--- vllm/v1/conf_compute_utils.py
++++ vllm/v1/conf_compute_utils.py
 @@ -279,7 +279,7 @@
          if isinstance(device, int):
              device = torch.device("cuda", device)
          return _h2d(self, torch.device(device))
 -    return _orig_cuda(self, device, non_blocking, memory_format)
 +    return _orig_cuda(self, device, non_blocking, memory_format=memory_format)  # LOCAL PATCH: memory_format is keyword-only
- 
- 
+
+
  def _patch_event_methods(cls: Any) -> dict[str, Any]:
---- v1/kv_offload/cpu/spec.py
-+++ v1/kv_offload/cpu/spec.py
-@@ -192,6 +192,12 @@
-     def _uses_shared_region(self) -> bool:
-         """Whether the worker CPU buffer is the shared mmap region (vs a private
-         per-rank tensor); replicated-layout dedup is gated on this being True."""
-+        # LOCAL PATCH (qwen38-vllm-pp): under pipeline parallel the stages have
-+        # different KV bytes per block (MTP layer on the last stage), so one shared
-+        # region cannot be laid out consistently; use per-process pinned tensors.
-+        import os
-+        if os.environ.get("VLLM_OFFLOAD_PRIVATE_REGION") == "1":
-+            return False
-         return (
-             current_platform.is_cuda_alike() and not current_platform.is_rocm()
-         ) or current_platform.is_xpu()
---- v1/kv_offload/cpu/gpu_worker.py
-+++ v1/kv_offload/cpu/gpu_worker.py
-@@ -708,12 +708,14 @@
-             try:
-                 if not transfer.end_event.query():
-                     break
--                transfer_time = (
--                    None
--                    if transfer.failed
--                    # elapsed_time is in milliseconds
--                    else transfer.start_event.elapsed_time(transfer.end_event) * 1e-3
--                )
-+                # LOCAL PATCH (CC): the conf-compute shim swaps torch.Event for a Python subclass whose
-+                # elapsed_time() raises; a timing failure must not fail a finished transfer.
-+                transfer_time = None
-+                if not transfer.failed:
-+                    try:
-+                        transfer_time = transfer.start_event.elapsed_time(transfer.end_event) * 1e-3
-+                    except (RuntimeError, TypeError):
-+                        transfer_time = None
-             except RuntimeError:
-                 logger.exception(
-                     "KV offload %s transfer failed for job %d while polling "

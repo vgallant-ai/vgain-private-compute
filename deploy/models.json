@@ -3,20 +3,22 @@
   "version": "v0.3.0",
   "sha256": "ecdaa47f6571621268ae3e9b66040259290084bb65fb6a14ef3f3978afcfd66e"
  },
- "disks": {
-  "main": {
+ "disks": [
+  {
+   "role": "main",
    "hf_repo": "RadixArk/Qwen3.8-27B-NVFP4-BF16-LMHead",
    "hf_commit": "009632fef96dd349150baa780c984e62e70e91fe",
    "pack_schema": "1",
    "fingerprint": "389fca7f37a22251c824c995aa39a4554c1278d242cc273a773a785cd9c4129e_23772930048_c5948254-d47e-5042-b1a0-8343a7700f6d",
    "size_bytes": 23960133632
   },
-  "draft": {
+  {
+   "role": "draft",
    "hf_repo": "z-lab/Qwen3.8-27B-DFlash2",
    "hf_commit": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
    "pack_schema": "1",
    "fingerprint": "e0c5999fbb5cf7a65cb249560a8d2f9eec732bc06afc3b5865a4aeee12ca023f_3849117696_65c92dac-6f53-5f29-97a9-60c35fdcf353",
    "size_bytes": 3879436288
   }
- }
+ ]
 }

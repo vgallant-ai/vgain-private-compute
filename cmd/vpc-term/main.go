@@ -65,7 +65,7 @@ const keylistSkew = 2 * time.Minute
 const (
 	keylistKey  = "vpc:keylist"
 	usageStream = "vpc:usage"
-	publicModel = "qwen3.8-27b"
+	publicModel = "qwen4-35b-a3b"
 )
 
 type config struct {
@@ -265,7 +265,7 @@ func main() {
 		Line: line, Slot: cfg.Slot,
 		Report:       func(r proxy.Row) { s.report(r) },
 		PublicModel:  publicModel,
-		Aliases:      map[string]bool{"qwen/qwen3.8-27b": true, "Qwen/Qwen3.8-27B": true},
+		Aliases:      map[string]bool{"qwen/qwen4-35b-a3b": true, "Qwen/Qwen4-35B-A3B": true},
 		ModelCreated: cfg.ModelCreated,
 		MaxBody:      32 << 20,
 		Budget:       131072, MaxOutput: 32768, QueueWait: 60 * time.Second, ImageTokens: 1500,

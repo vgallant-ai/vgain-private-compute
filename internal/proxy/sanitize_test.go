@@ -180,9 +180,9 @@ func TestAssembleTextKeepsEmptyStringContent(t *testing.T) {
 // Unit-level check: a client-sent cache_salt never reaches the
 // engine, and the three model names are accepted and sent as the product name.
 func TestClientCacheSaltDroppedAndAliases(t *testing.T) {
-	aliases := map[string]bool{"qwen/qwen3.8-27b": true, "Qwen/Qwen3.8-27B": true}
-	for _, model := range []string{"qwen3.8-27b", "qwen/qwen3.8-27b", "Qwen/Qwen3.8-27B"} {
-		n, err := normalize([]byte(`{"model":"`+model+`","messages":[{"role":"user","content":"x"}],"cache_salt":"victim-salt"}`), "qwen3.8-27b", aliases, 100, 1500)
+	aliases := map[string]bool{"qwen/qwen4-35b-a3b": true, "Qwen/Qwen4-35B-A3B": true}
+	for _, model := range []string{"qwen4-35b-a3b", "qwen/qwen4-35b-a3b", "Qwen/Qwen4-35B-A3B"} {
+		n, err := normalize([]byte(`{"model":"`+model+`","messages":[{"role":"user","content":"x"}],"cache_salt":"victim-salt"}`), "qwen4-35b-a3b", aliases, 100, 1500)
 		if err != nil {
 			t.Fatalf("%s: %v", model, err)
 		}
@@ -191,11 +191,11 @@ func TestClientCacheSaltDroppedAndAliases(t *testing.T) {
 		if _, ok := m["cache_salt"]; ok {
 			t.Fatalf("%s: client cache_salt forwarded", model)
 		}
-		if m["model"] != "qwen3.8-27b" {
+		if m["model"] != "qwen4-35b-a3b" {
 			t.Fatalf("%s: engine model %v", model, m["model"])
 		}
 	}
-	if _, err := normalize([]byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"x"}]}`), "qwen3.8-27b", aliases, 100, 1500); err == nil || err.code != "model_not_found" || err.status != 404 {
+	if _, err := normalize([]byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"x"}]}`), "qwen4-35b-a3b", aliases, 100, 1500); err == nil || err.code != "model_not_found" || err.status != 404 {
 		t.Fatalf("unknown model: %+v", err)
 	}
 }

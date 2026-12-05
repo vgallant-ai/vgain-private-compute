@@ -92,7 +92,7 @@ Your own records tie a receipt to you.
 
 ```bash
 API=https://api.private.vgallant.ai
-printf '%s' '{"model":"qwen3.8-27b","messages":[{"role":"user","content":"Hello"}]}' > request.json
+printf '%s' '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello"}]}' > request.json
 curl -fsS "$API/v1/chat/completions" \
   -H "Authorization: Bearer $VGAIN_API_KEY" -H "Content-Type: application/json" \
   -H "AIR-Attestation: include" \
@@ -126,7 +126,7 @@ line. SSE clients ignore comment lines, so existing code keeps working. To
 check the receipt, save the raw stream:
 
 ```bash
-printf '%s' '{"model":"qwen3.8-27b","stream":true,"messages":[{"role":"user","content":"Hello"}]}' > request.json
+printf '%s' '{"model":"qwen4-35b-a3b","stream":true,"messages":[{"role":"user","content":"Hello"}]}' > request.json
 curl -fsSN "$API/v1/chat/completions" \
   -H "Authorization: Bearer $VGAIN_API_KEY" -H "Content-Type: application/json" \
   -H "AIR-Attestation: include" \
@@ -155,7 +155,7 @@ from openai import OpenAI
 client = OpenAI(base_url="https://api.private.vgallant.ai/v1", api_key=os.environ["VGAIN_API_KEY"],
                 default_headers={"AIR-Attestation": "include"})
 raw = client.chat.completions.with_raw_response.create(
-    model="qwen3.8-27b", messages=[{"role": "user", "content": "Hello"}])
+    model="qwen4-35b-a3b", messages=[{"role": "user", "content": "Hello"}])
 completion = raw.parse()                       # use it as usual
 open("request.json", "wb").write(raw.http_response.request.content)
 open("answer.json", "wb").write(raw.http_response.content)

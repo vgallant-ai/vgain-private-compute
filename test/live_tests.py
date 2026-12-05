@@ -14,7 +14,7 @@ Intel and NVIDIA signature chains; this test checks binding and measurement.)
 
 Tests:
   attest   quote binds each replica's TLS key; MRCONFIGID = deployed policy
-  sdk      OpenAI SDK chat (plain + streamed) with qwen3.8-27b, TLS ending in each enclave
+  sdk      OpenAI SDK chat (plain + streamed) with qwen4-35b-a3b, TLS ending in each enclave
   pages    New Key and Playground pages load from each enclave
   home     a request sent to the wrong GPU is answered by its home (the test sets
            the homes, as the operator's scheduler does in production)
@@ -31,7 +31,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 DOMAIN = "api.private.vgallant.ai"
-MODEL = "qwen3.8-27b"
+MODEL = "qwen4-35b-a3b"
 PORT = 8443
 LABEL = b"attest-v1"
 HDR, OFF_CFG, OFF_RD = 48, 184, 520
