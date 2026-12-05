@@ -1,0 +1,15 @@
+{
+ "release": "vpcb-2026.12.05-1",
+ "kind": "broker",
+ "deploy": "deploy/out/vpcb-2026.12.05-1-broker-prod",
+ "source_commit": "cce0d1a603edc6366fb6370f42a4ff03ce0913fa",
+ "td": {
+  "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
+  "mr_config_id": "a33db88d4c02da5bcddb69f81ffef6ee68c4d4887b1d26a5c9833c73438c52e9cefa0fa6799fca40cb433aa53cbfa0e7",
+  "rtmr_0": "4f60e53f5648f254f29d533ce3c4d57ea1a3ae13082466e560b793d6231744a6c1f2b5ee4c1016c52f4ab1ebe611a7c9",
+  "rtmr_1": "cbfbcb1e03f2d7d7c7ce3029bf1d6bdd3490652ec33d4ee61f0986255e6ee28184b47ecec29c6036167b601362746948",
+  "rtmr_2": "2b568053c5e76702695e8dc576bba6fb1e81282e3b0f210287c826af1acaf5368e8090834ed92c2c51cf0b70d665133d",
+  "td_attributes": "0000001000000000",
+  "source": "read from the Intel-verified quotes of both running enclaves (their genesis records, 5 Dec 2026); MRCONFIGID is also the SHA-384 of the committed initdata"
+ }
+}

@@ -5,7 +5,9 @@ is deployed:
 
 * `release.json`: the kind (replica, broker or trustee), the deploy
   directory, the source commit and the measurements a quote must carry;
-* for a replica, `wheels.list`: every Python package's published wheel;
+* for a replica up to vpc-2026.12.04-4, `wheels.list`: every Python package's
+  published wheel (later replicas are built on the vLLM project's image, pinned
+  by digest in their Dockerfile; see docs/REPRODUCE.md);
 * for a broker, `accept.json` and `trustee-accept.json`.
 
 Each push that changes this directory runs
