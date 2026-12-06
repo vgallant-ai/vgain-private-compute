@@ -1,0 +1,188 @@
+{
+ "apiVersion": "apps/v1",
+ "kind": "StatefulSet",
+ "metadata": {
+  "name": "vpc-slot",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "serviceName": "vpc-slot",
+  "replicas": 2,
+  "podManagementPolicy": "Parallel",
+  "selector": {
+   "matchLabels": {
+    "app": "vpc-slot"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "vpc-slot"
+    },
+    "annotations": {
+     "io.katacontainers.config.hypervisor.default_memory": "2048",
+     "io.katacontainers.config.hypervisor.default_vcpus": "32",
+     "io.katacontainers.config.hypervisor.kernel_params": "agent.guest_components_rest_api=attestation"
+    }
+   },
+   "spec": {
+    "runtimeClassName": "kata-qemu-nvidia-gpu-tdx",
+    "nodeSelector": {
+     "intel.feature.node.kubernetes.io/tdx": "true",
+     "katacontainers.io/kata-runtime": "true",
+     "nvidia.com/cc.ready.state": "true"
+    },
+    "terminationGracePeriodSeconds": 30,
+    "containers": [
+     {
+      "name": "replica",
+      "image": "ghcr.io/vgallant-ai/vpc-replica@sha256:e4fca92e131afc9b2b411e6d6e5aa4e936e90dc783f69198527f47ae46935ff4",
+      "securityContext": {
+       "privileged": true
+      },
+      "env": [
+       {
+        "name": "VPC_KEYLIST_PUB",
+        "value": "RbruA5wF3RnQ42cHRgtyi0ZE6iW1PfBnDjgINXRSQaE="
+       },
+       {
+        "name": "VPC_RELEASE",
+        "value": "vpc-2026.12.06-1"
+       },
+       {
+        "name": "VPC_DOMAIN",
+        "value": "api.private.vgallant.ai"
+       },
+       {
+        "name": "VPC_SLOTS",
+        "value": "r00,r01"
+       },
+       {
+        "name": "VPC_VALKEY",
+        "value": "valkey.vpc.svc.cluster.local:6379"
+       },
+       {
+        "name": "VPC_VALKEY_PASSWORD_FILE",
+        "value": "/run/vpc/valkey/password"
+       },
+       {
+        "name": "VPC_MODEL_VERSION",
+        "value": "Qwen/Qwen4-35B-A3B@849378c8db0d4537b7c6731738147378729d8920"
+       },
+       {
+        "name": "VPC_SECURITY_MODE",
+        "value": "production"
+       },
+       {
+        "name": "VPC_MAX_RUNNING",
+        "value": "20"
+       },
+       {
+        "name": "VPC_SW_ROOTHASH",
+        "value": "0cd5ebd65cf3d4989b55f4f397f30096ee115e4be93f9cf010e9b58cacc3c9cf"
+       },
+       {
+        "name": "VPC_SW_HASHOFFSET",
+        "value": "23710687232"
+       },
+       {
+        "name": "VPC_MAIN_ROOTHASH",
+        "value": "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c"
+       },
+       {
+        "name": "VPC_MAIN_HASHOFFSET",
+        "value": "113675751424"
+       },
+       {
+        "name": "VPC_POD_NAME",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "metadata.name"
+         }
+        }
+       },
+       {
+        "name": "VPC_POD_IP",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "status.podIP"
+         }
+        }
+       }
+      ],
+      "ports": [
+       {
+        "name": "https",
+        "containerPort": 8443
+       }
+      ],
+      "volumeDevices": [
+       {
+        "name": "sw",
+        "devicePath": "/dev/vpc-sw"
+       },
+       {
+        "name": "main",
+        "devicePath": "/dev/vpc-main"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "name": "valkey-auth",
+        "mountPath": "/run/vpc/valkey",
+        "readOnly": true
+       }
+      ],
+      "readinessProbe": {
+       "httpGet": {
+        "scheme": "HTTPS",
+        "path": "/healthz",
+        "port": 8443
+       },
+       "periodSeconds": 10,
+       "failureThreshold": 3
+      },
+      "resources": {
+       "limits": {
+        "cpu": "32",
+        "memory": "182Gi",
+        "nvidia.com/pgpu": "1"
+       },
+       "requests": {
+        "cpu": "4",
+        "memory": "182Gi",
+        "nvidia.com/pgpu": "1"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "sw",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-sw-20261206-1"
+      }
+     },
+     {
+      "name": "main",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-q4main"
+      }
+     },
+     {
+      "name": "valkey-auth",
+      "secret": {
+       "secretName": "valkey-auth",
+       "items": [
+        {
+         "key": "password",
+         "path": "password"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.04-3"
-	nextRel    = "vpc-2026.12.04-4" // recorded with brokerRel before it is deployed
-	brokerRel  = "vpcb-2026.12.04-3"
+	replicaRel = "vpc-2026.12.04-4"
+	nextRel    = "vpc-2026.12.06-1" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.06-1"
 	trusteeRel = "vpct-2026.12.03-4"
 )
 
@@ -86,9 +86,23 @@ func TestCommittedReleases(t *testing.T) {
 	if len(st.Subject) != 2 || st.Subject[0].Name != "ghcr.io/vgallant-ai/vpc-replica" || st.Subject[1].Digest["sha384"] != rep.TD.MRConfigID {
 		t.Fatalf("subjects %+v", st.Subject)
 	}
+	if p.Software != nil {
+		t.Fatalf("%s has no software disk: %+v", replicaRel, p.Software)
+	}
 	// The same inputs give the same bytes (what a verifier relies on).
 	if _, b2 := predicate(t, o, rep); !bytes.Equal(b, b2) {
 		t.Fatal("two builds differ")
+	}
+
+	// From vpc-2026.12.06-1 the software is on its own dm-verity disk, which
+	// the manifest names with the base image it is built from.
+	np, _ := predicate(t, o, readRel(t, repo, nextRel))
+	if sw := np.Software; sw == nil || len(sw.VerityRoot) != 64 || sw.HashOffset%4096 != 0 ||
+		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") {
+		t.Fatalf("software disk %+v", np.Software)
+	}
+	if len(np.ModelDisks) != 1 || np.ModelDisks[0].Role != "main" {
+		t.Fatalf("model disks %+v", np.ModelDisks)
 	}
 
 	bro := readRel(t, repo, brokerRel)
