@@ -1,10 +1,13 @@
 #!/bin/bash
 # Build the VGAIN Private Compute replica image on the build host.
 #   build-release.sh <release name>      e.g. vpc-2026.12.05-1
-# Steps: take vllm-cc-fixes.patch's file from the pinned vLLM image and patch
-# it; add the profile, the terminator and the GPU helper; build on the vLLM
-# image; check that, among the Python packages, only the patched file differs
-# from the vLLM image; push; print the digest.
+# Steps: build the software disk (the vLLM image's /usr/local with the two
+# reviewed patches, sealed with dm-verity: build-software.sh) and check that,
+# among its Python packages, only the patched files differ from the vLLM
+# image's; add the profile, the terminator and the GPU helper; build on the
+# vLLM image with /usr/local emptied and flatten it into one layer with the
+# same configuration; check its files against the vLLM image's; push; print
+# the digest and the disk's root hash.
 set -euo pipefail
 REL=${1:?release name}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(dirname "$HERE")
@@ -15,7 +18,9 @@ REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/
 # The vLLM project's Qwen4 image (vLLM f247de72b, CUDA 13.2, Python 3.14), by digest.
 BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae}
 SP=/usr/local/lib/python3.14/dist-packages
-FIX=vllm/v1/conf_compute_utils.py              # the one file vllm-cc-fixes.patch changes
+# The files the two patches change, and the two files the HiSparse change adds.
+FIXES="vllm/platforms/cuda.py vllm/v1/conf_compute_utils.py vllm/v1/core/block_pool.py vllm/v1/hisparse/runtime.py vllm/v1/worker/gpu/cudagraph_utils.py"
+ADDED="vllm/v1/hisparse/cc_backend.py vllm/v1/hisparse/cc_graph.py"
 # Exactly the Go that go.mod names (golang.org/dl installs it under ~/sdk).
 GOV=go$(sed -n 's/^go //p' "$REPO/go.mod")
 export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/sdk/$GOV/bin:$HOME/bin:/usr/local/go/bin:$PATH
@@ -28,12 +33,22 @@ export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$H
 R=$OUT/rootfs
 rm -rf "$OUT"; mkdir -p "$R/opt/vpc/bin" "$R/opt/vpc/profile"
 docker pull -q "$BASE" >/dev/null
-echo "== apply the reviewed fix to the vLLM image's own file"
-c=$(docker create "$BASE"); trap 'docker rm "$c" >/dev/null 2>&1 || true' EXIT
-docker cp "$c:$SP/$FIX" "$OUT/conf_compute_utils.py"
+echo "== software disk"
+BASE=$BASE "$HERE/build-software.sh" "$OUT/sw"
+echo "== check: the disk's Python packages equal the vLLM image's, except the patched files"
+c=$(docker create "$BASE" true); trap 'docker rm "$c" >/dev/null 2>&1 || true' EXIT
+# All of /usr/local, as on the disk: package records also name files outside
+# dist-packages (the scripts in bin/).
+docker export "$c" | tar -x -C "$OUT" usr/local
 docker rm "$c" >/dev/null; trap - EXIT
-patch --no-backup-if-mismatch "$OUT/conf_compute_utils.py" < "$HERE/vllm-cc-fixes.patch"
-chmod 644 "$OUT/conf_compute_utils.py"
+python3 -I "$HERE/record_check.py" "$OUT$SP" | sort > "$OUT/record_check.base"
+python3 -I "$HERE/record_check.py" "$OUT/sw/usr-local/lib/python3.14/dist-packages" | sort > "$OUT/record_check.out"
+chmod -R u+w "$OUT/usr"; rm -rf "$OUT/usr"
+dif=$(diff "$OUT/record_check.base" "$OUT/record_check.out" | grep '^[<>]' | sort || true)
+dist=$(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2)
+want=$( { for f in $FIXES; do echo "> MOD $dist $f"; done; for f in $ADDED; do echo "> EXTRA $f"; done; } | sort)
+[ "$dif" = "$want" ] || { echo "UNEXPECTED DIFFERENCES:"; echo "$dif"; exit 1; }
+echo "vLLM image: changed or missing files vs RECORD: $(grep -c '^MOD\|^MISSING' "$OUT/record_check.base" || true)"
 echo "== profile, terminator, helper"
 cp "$PROFILE/serve.sh" "$R/opt/vpc/profile/"
 # No known vulnerability the code can reach (Go vulnerability database).
@@ -47,16 +62,36 @@ cp "$HERE/Dockerfile" "$OUT/"
 (cd "$REPO" && git rev-parse HEAD) > "$R/opt/vpc/SOURCE_COMMIT"
 echo "$REL" > "$R/opt/vpc/RELEASE"
 echo "== build"
-docker build --build-arg BASE="$BASE" -t "$REG:$REL" "$OUT"
-echo "== check: the Python packages equal the vLLM image's, except the patched file"
-chk() { docker run --rm --network none --entrypoint python3 -v "$HERE/record_check.py:/x/record_check.py:ro" "$1" -I /x/record_check.py "$SP" | sort; }
-chk "$BASE" > "$OUT/record_check.base"
-chk "$REG:$REL" > "$OUT/record_check.out"
-dif=$(diff "$OUT/record_check.base" "$OUT/record_check.out" | grep '^[<>]' || true)
-want="> MOD $(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2) $FIX"
-[ "$dif" = "$want" ] || { echo "UNEXPECTED DIFFERENCES:"; echo "$dif"; exit 1; }
-echo "vLLM image: changed or missing files vs RECORD: $(grep -c '^MOD\|^MISSING' "$OUT/record_check.base" || true)"
-docker run --rm --network none --entrypoint python3 "$REG:$REL" -I -c "import pynvml, vllm; print('imports ok', vllm.__version__)"
-docker run --rm --network none --entrypoint bash "$REG:$REL" -c 'veritysetup --version; dmsetup --version | head -1'
+docker build --build-arg BASE="$BASE" -t "$REG:$REL-stage" "$OUT"
+# One layer, same configuration: the environment, labels and working
+# directory of the vLLM image, plus the Dockerfile's entry point and
+# PYTHONDONTWRITEBYTECODE.
+STAGE=$(docker image inspect "$REG:$REL-stage" --format '{{.Id}}')
+python3 -I - "$REG:$REL-stage" > "$OUT/Dockerfile.flat" <<'PY'
+import json, subprocess, sys
+c = json.loads(subprocess.check_output(["docker", "image", "inspect", sys.argv[1], "--format", "{{json .Config}}"]))
+q = lambda v: json.dumps(v)
+print("FROM scratch")
+print(f"COPY --from={sys.argv[1]} / /")
+for e in c.get("Env") or []:
+    k, v = e.split("=", 1)
+    print(f"ENV {k}={q(v)}")
+for k, v in sorted((c.get("Labels") or {}).items()):
+    print(f"LABEL {q(k)}={q(v)}")
+print(f"WORKDIR {c['WorkingDir']}")
+print(f"ENTRYPOINT {q(c['Entrypoint'])}")
+PY
+docker build -t "$REG:$REL" -f "$OUT/Dockerfile.flat" "$OUT/rootfs"
+cfg() { docker image inspect "$1" --format '{{json .Config.Env}} {{json .Config.Labels}} {{.Config.WorkingDir}} {{json .Config.Entrypoint}} {{json .Config.Cmd}} {{len .RootFS.Layers}}'; }
+cfg "$REG:$REL-stage" | sed 's/ [0-9]*$//' > "$OUT/config.stage"; cfg "$REG:$REL" > "$OUT/config.flat"
+[ "$(cat "$OUT/config.stage") 1" = "$(cat "$OUT/config.flat")" ] || { echo "CONFIG DIFFERS"; diff "$OUT/config.stage" "$OUT/config.flat"; exit 1; }
+echo "== check: the image's files equal the vLLM image's, except /usr/local, /opt/vpc and the two packages"
+ex() { local c; c=$(docker create "$1" true); docker export "$c" > "$2"; docker rm "$c" >/dev/null; }
+ex "$BASE" "$OUT/base.tar"; ex "$REG:$REL" "$OUT/image.tar"
+python3 -I "$HERE/layer_check.py" "$OUT/base.tar" "$OUT/image.tar" | tee "$OUT/layer_check.out"
+rm -f "$OUT/base.tar" "$OUT/image.tar"
+docker run --rm --network none --entrypoint bash "$REG:$REL" -c 'veritysetup --version; dmsetup --version | head -1; [ -z "$(ls -A /usr/local)" ] && echo "/usr/local empty"'
+docker image rm "$REG:$REL-stage" >/dev/null
 docker push "$REG:$REL" | tail -2
 docker image inspect "$REG:$REL" --format '{{index .RepoDigests 0}}' | tee "$OUT/IMAGE"
+cat "$OUT/sw/SOFTWARE"

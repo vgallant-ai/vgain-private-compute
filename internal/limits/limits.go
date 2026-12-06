@@ -2,7 +2,7 @@
 //
 // A subscription may have any number of requests running as long as their
 // live context — prompt plus answer so far, in tokens — fits its budget
-// (128K by default). It is a weighted semaphore: each running request holds a
+// (256K in the replica). It is a weighted semaphore: each running request holds a
 // lease whose weight is its live context, and a new request is admitted when
 // sum(weights) + its estimate <= budget. The weight grows as the answer
 // streams (Update), so the budget tracks what the engine actually holds.

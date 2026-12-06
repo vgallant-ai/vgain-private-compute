@@ -2,7 +2,7 @@
 //
 // One per GPU enclave. It holds the TLS key in enclave memory, answers
 // attestation bound to that key, checks customer keys against the signed key
-// list, runs the 128K context limit and the GPU waiting line, passes requests
+// list, runs the 256K context limit and the GPU waiting line, passes requests
 // home when they land on the other GPU, and forwards to vLLM on 127.0.0.1.
 // It also serves the New Key and Playground pages, and supervises vLLM as a
 // child process so the container has one entry point.
@@ -268,7 +268,7 @@ func main() {
 		Aliases:      map[string]bool{"qwen/qwen4-35b-a3b": true, "Qwen/Qwen4-35B-A3B": true},
 		ModelCreated: cfg.ModelCreated,
 		MaxBody:      32 << 20,
-		Budget:       131072, MaxOutput: 32768, QueueWait: 60 * time.Second, ImageTokens: 1500,
+		Budget:       262144, MaxOutput: 32768, QueueWait: 60 * time.Second, ImageTokens: 1500,
 		GPUWait: 5 * time.Minute, HopGPUWait: 60 * time.Second,
 		Log: log,
 	}

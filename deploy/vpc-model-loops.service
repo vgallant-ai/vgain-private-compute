@@ -1,5 +1,5 @@
 [Unit]
-Description=VGAIN Private Compute: attach Modelwrap disks read-only (loop60/61)
+Description=VGAIN Private Compute: attach the model and software disks read-only (loop60-63)
 Before=kubelet.service
 After=local-fs.target
 

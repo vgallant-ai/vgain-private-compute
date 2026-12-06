@@ -1,6 +1,7 @@
 #!/bin/bash
 # VGAIN Private Compute replica entry point (runs inside the GPU enclave).
-#  1. Opens the Modelwrap model disk with dm-verity: every block read is checked
+#  1. Opens the software disk (CUDA, Python, vLLM; mounted at /usr/local) and
+#     the Modelwrap model disk with dm-verity: every block read is checked
 #     against the root hash in this container's spec, which initdata measures.
 #  2. Points every compiler/kernel cache at enclave memory, seeded from the
 #     caches built into this image, if any (never the host's disks).
@@ -17,7 +18,7 @@ while IFS= read -r v; do
     KUBERNETES_*|*_SERVICE_HOST|*_SERVICE_PORT|*_SERVICE_PORT_*|*_PORT|*_PORT_[0-9]*) unset "$v" ;;
   esac
 done < <(compgen -e)
-: "${VPC_MAIN_ROOTHASH:?}" "${VPC_MAIN_HASHOFFSET:?}"
+: "${VPC_SW_ROOTHASH:?}" "${VPC_SW_HASHOFFSET:?}" "${VPC_MAIN_ROOTHASH:?}" "${VPC_MAIN_HASHOFFSET:?}"
 export DM_DISABLE_UDEV=1
 if [ ! -e /dev/mapper/control ]; then
   m=$(awk '$2=="device-mapper"{print $1}' /proc/misc)
@@ -29,6 +30,9 @@ openv() { # device name roothash hashoffset mountpoint
   mount -t erofs -o ro "/dev/mapper/$2" "$5"
   echo "verity: $1 -> $5 root ${3:0:16}… $(veritysetup status "$2" | awk '/status:/{print $2}')"
 }
+# The software first: nothing under /usr/local exists until it is mounted.
+openv /dev/vpc-sw vpcsw "$VPC_SW_ROOTHASH" "$VPC_SW_HASHOFFSET" /usr/local
+ldconfig
 openv /dev/vpc-main vpcmain "$VPC_MAIN_ROOTHASH" "$VPC_MAIN_HASHOFFSET" /m/main
 # vLLM's processes share inputs through /dev/shm (enclave memory); size it as
 # in the enclave check of 5 Dec 2026. tmpfs takes memory only as it is used.

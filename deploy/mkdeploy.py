@@ -22,7 +22,11 @@ NS = "vpc"
 # The node that holds the model disks, Valkey and the entry point (base, as,
 # haproxy). Those objects are outside the enclaves and are not measured.
 NODE = os.environ.get("VPC_NODE", "")
-DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name)  -- Modelwrap v0.3.0
+DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name)
+    # The software disk (image/build-software.sh): the vLLM image's /usr/local
+    # with the reviewed patches, mounted at /usr/local. Named after its release.
+    "sw": ("/dev/loop63", 23897399296, "0cd5ebd65cf3d4989b55f4f397f30096ee115e4be93f9cf010e9b58cacc3c9cf", 23710687232, "vpc-sw-20261206-1"),
+    # Modelwrap v0.3.0.
     # Qwen/Qwen4-35B-A3B. The volume is named after the model, so the previous
     # release's disks stay attached while the slots roll over one at a time.
     "main": ("/dev/loop62", 114570850304, "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c", 113675751424, "vpc-q4main"),
@@ -38,7 +42,10 @@ VALKEY_IMAGE = "valkey/valkey:9.1.4-alpine@sha256:56729e68bdda139cbd3f6a2538683d
 # kernel 1.9, secure page tables 0.4). With 8 GiB default memory a fully
 # touched TD crossed the max and the host OOM-killed qemu; 2 GiB leaves
 # 8 GiB of headroom, so a TD that runs out meets the guest's OOM killer.
-TD_LIMIT = "192Gi"
+# From vpc-2026.12.06-1 the TD is 184 GiB: 20 users at 256K with HiSparse
+# (serve.sh) peaked at 168.7 GiB of the guest's 179.9 under the worst-case
+# mixed load of 6 Dec 2026.
+TD_LIMIT = "182Gi"
 TD_BASE_MIB = "2048"
 
 def base():
@@ -98,7 +105,7 @@ def slots(image, release, pub, twin):
         # take only the public roots, vpc-term's default)
         env.append({"name": "VPC_CA_ROOTS", "value": "public,staging"})
     # requests let through to the engine at once: vLLM's --max-num-seqs (serve.sh)
-    env.append({"name": "VPC_MAX_RUNNING", "value": "64"})
+    env.append({"name": "VPC_MAX_RUNNING", "value": "20"})
     for n, (_, _, root, off, _) in DISKS.items():
         env += [{"name": f"VPC_{n.upper()}_ROOTHASH", "value": root},
                 {"name": f"VPC_{n.upper()}_HASHOFFSET", "value": str(off)}]
@@ -106,7 +113,7 @@ def slots(image, release, pub, twin):
             {"name": "VPC_POD_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}}]
     pod = {"metadata": {"labels": {"app": name},
                         "annotations": {"io.katacontainers.config.hypervisor.default_memory": TD_BASE_MIB,
-                                        "io.katacontainers.config.hypervisor.default_vcpus": "16",
+                                        "io.katacontainers.config.hypervisor.default_vcpus": "32",
                                         "io.katacontainers.config.hypervisor.kernel_params":
                                             "agent.guest_components_rest_api=attestation"}},
            "spec": {"runtimeClassName": "kata-qemu-nvidia-gpu-tdx",
@@ -124,7 +131,7 @@ def slots(image, release, pub, twin):
                                     "readinessProbe": {"httpGet": {"scheme": "HTTPS", "path": "/healthz",
                                                                    "port": 8443},
                                                        "periodSeconds": 10, "failureThreshold": 3},
-                                    "resources": {"limits": {"cpu": "16", "memory": TD_LIMIT, "nvidia.com/pgpu": "1"},
+                                    "resources": {"limits": {"cpu": "32", "memory": TD_LIMIT, "nvidia.com/pgpu": "1"},
                                                   "requests": {"cpu": "4", "memory": TD_LIMIT,
                                                                "nvidia.com/pgpu": "1"}}}],
                     "volumes": [*({"name": n, "persistentVolumeClaim": {"claimName": d[4]}} for n, d in DISKS.items()),

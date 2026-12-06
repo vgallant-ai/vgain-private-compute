@@ -155,6 +155,9 @@ func Parse(manifest []byte) (*Predicate, error) {
 		if p.Appraisal != nil {
 			return nil, fmt.Errorf("manifest %s: a replica has no appraisal", p.Release)
 		}
+		if s := p.Software; s != nil && (!isHex(s.VerityRoot, 64) || s.HashOffset <= 0 || !strings.Contains(s.BaseImage, "@sha256:")) {
+			return nil, fmt.Errorf("manifest %s: software disk %+v", p.Release, *s)
+		}
 	case "broker":
 		// accepted_trustee is empty in a broker release from before Trustee
 		// had its own enclave; its records then name no Trustee enclave.
@@ -162,7 +165,7 @@ func Parse(manifest []byte) (*Predicate, error) {
 			return nil, fmt.Errorf("manifest %s: a broker must name the releases it accepts and its checkers", p.Release)
 		}
 	case "trustee":
-		if p.Appraisal != nil || len(p.ModelDisks) != 0 || len(p.Containers) != 3 { // pause, the Attestation Service, the front
+		if p.Appraisal != nil || len(p.ModelDisks) != 0 || p.Software != nil || len(p.Containers) != 3 { // pause, the Attestation Service, the front
 			return nil, fmt.Errorf("manifest %s: a Trustee release runs the Attestation Service and its front and nothing else", p.Release)
 		}
 	default:

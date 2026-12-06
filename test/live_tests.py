@@ -21,7 +21,7 @@ Tests:
   keylist  a new list revokes a key; an old list is refused (post and Valkey replay);
            expired and foreign-signed lists are refused
   salt     a client cache_salt is ignored (salt is per key)
-  context  over 128K live context waits, then 429 with Retry-After
+  context  over 256K live context waits, then 429 with Retry-After
 """
 import argparse, base64, hashlib, json, os, secrets, ssl, subprocess, sys, tempfile, threading, time
 
@@ -343,7 +343,7 @@ def main():
 
     # context: hold > budget on A, then a second request waits ~60 s and gets 429
     if "context" not in skip:
-        big = f"[{run}-ctx] " + "lorem ipsum dolor sit amet " * 12000  # ~70K tokens
+        big = f"[{run}-ctx] " + "lorem ipsum dolor sit amet " * 24000  # ~140K tokens
         hold = {"err": None}
 
         def holder():
@@ -363,15 +363,15 @@ def main():
         time.sleep(20)
         t0 = time.time()
         try:
-            chat(slots[first], A, "lorem ipsum " * 25000)
-            step("context: request over 128K waits then 429", False, "served")
+            chat(slots[first], A, "lorem ipsum " * 50000)
+            step("context: request over 256K waits then 429", False, "served")
         except openai.RateLimitError as e:
             waited = time.time() - t0
             ra = e.response.headers.get("retry-after")
-            step("context: request over 128K waits then 429", 50 <= waited <= 75 and ra is not None,
+            step("context: request over 256K waits then 429", 50 <= waited <= 75 and ra is not None,
                  f"waited {waited:.0f} s, Retry-After {ra}, {e.message[:140]}")
         except Exception as e:
-            step("context: request over 128K waits then 429", False, repr(e))
+            step("context: request over 256K waits then 429", False, repr(e))
         hold["stop"] = True
         th.join(30)
         step("context: holder ran without error", hold["err"] is None, hold["err"] or "")

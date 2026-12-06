@@ -100,15 +100,16 @@ func (t TD) Accepted() trustee.Accepted {
 
 // Predicate is the manifest.
 type Predicate struct {
-	Release    string      `json:"release"`
-	Kind       string      `json:"kind"`
-	Source     Source      `json:"source"`
-	TD         TD          `json:"td"`
-	Initdata   Initdata    `json:"initdata"`
-	Runtime    Runtime     `json:"runtime"`
-	Containers []Container `json:"containers"`
-	ModelDisks []ModelDisk `json:"model_disks,omitempty"`
-	Appraisal  *Appraisal  `json:"appraisal,omitempty"`
+	Release    string        `json:"release"`
+	Kind       string        `json:"kind"`
+	Source     Source        `json:"source"`
+	TD         TD            `json:"td"`
+	Initdata   Initdata      `json:"initdata"`
+	Runtime    Runtime       `json:"runtime"`
+	Containers []Container   `json:"containers"`
+	ModelDisks []ModelDisk   `json:"model_disks,omitempty"`
+	Software   *SoftwareDisk `json:"software_disk,omitempty"`
+	Appraisal  *Appraisal    `json:"appraisal,omitempty"`
 }
 
 // Source is where the manifest and the image came from.
@@ -156,6 +157,17 @@ type ModelDisk struct {
 	VerityRoot      string `json:"verity_root_sha256"`
 	HashOffset      int64  `json:"verity_hash_offset"`
 	SizeBytes       int64  `json:"size_bytes"`
+}
+
+// SoftwareDisk is the replica's dm-verity software disk, mounted at
+// /usr/local: the vLLM image's /usr/local with the reviewed patches, built by
+// image/build-software.sh at the image's source commit from the base image
+// named here. A rebuild must give the measured root (VPC_SW_ROOTHASH).
+type SoftwareDisk struct {
+	BaseImage  string `json:"base_image"`
+	Build      string `json:"build"`
+	VerityRoot string `json:"verity_root_sha256"`
+	HashOffset int64  `json:"verity_hash_offset"`
 }
 
 // Appraisal is what a broker release requires before it certifies a slot.
@@ -391,6 +403,9 @@ func Build(o Options, rel *Release) (*record.Statement, *Predicate, error) {
 		if p.ModelDisks, err = modelDisks(o.Repo, workload.Env); err != nil {
 			return nil, nil, err
 		}
+		if p.Software, err = softwareDisk(o, rel.SourceCommit, workload.Env); err != nil {
+			return nil, nil, err
+		}
 	case "broker":
 		if p.Appraisal, err = appraisal(o, rel, workload.Env); err != nil {
 			return nil, nil, err
@@ -575,7 +590,7 @@ func modelDisks(repo string, env map[string]string) ([]ModelDisk, error) {
 	}
 	var roles []string
 	for k := range env {
-		if r, ok := strings.CutSuffix(k, "_ROOTHASH"); ok && strings.HasPrefix(r, "VPC_") {
+		if r, ok := strings.CutSuffix(k, "_ROOTHASH"); ok && strings.HasPrefix(r, "VPC_") && r != "VPC_SW" {
 			roles = append(roles, strings.ToLower(strings.TrimPrefix(r, "VPC_")))
 		}
 	}
@@ -609,6 +624,35 @@ func modelDisks(repo string, env map[string]string) ([]ModelDisk, error) {
 			VerityRoot: root, HashOffset: o, SizeBytes: d.SizeBytes, Repo: d.Repo, Commit: d.Commit})
 	}
 	return out, nil
+}
+
+var baseRe = regexp.MustCompile(`(?m)^BASE=\$\{BASE:-([^}\s]+@sha256:[0-9a-f]{64})\}$`)
+
+// softwareDisk names the software disk a replica release mounts, if its
+// policy pins one: the root and offset it measures, and the base image that
+// image/build-release.sh names at the image's commit.
+func softwareDisk(o Options, src string, env map[string]string) (*SoftwareDisk, error) {
+	root, off := env["VPC_SW_ROOTHASH"], env["VPC_SW_HASHOFFSET"]
+	if root == "" && off == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(off, 10, 64)
+	if !isHex(root, 64) || err != nil || n <= 0 || n%4096 != 0 {
+		return nil, fmt.Errorf("software disk: root %q and hash offset %q", root, off)
+	}
+	if !isHex(src, 40) {
+		return nil, fmt.Errorf("software disk: image source commit %q", src)
+	}
+	b, err := git(o.Repo, "show", src+":image/build-release.sh")
+	if err != nil {
+		return nil, fmt.Errorf("software disk: image/build-release.sh at %s: %w", src[:12], err)
+	}
+	m := baseRe.FindStringSubmatch(b)
+	if m == nil {
+		return nil, fmt.Errorf("software disk: no BASE image by digest in image/build-release.sh at %s", src[:12])
+	}
+	return &SoftwareDisk{BaseImage: m[1], Build: "image/build-software.sh at image_source_commit",
+		VerityRoot: root, HashOffset: n}, nil
 }
 
 // appraisal states a broker release's rules, from the code at the image's

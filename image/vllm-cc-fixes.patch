@@ -1,7 +1,9 @@
 Confidential-computing fix to vLLM, reviewed 2 Dec 2026 and carried to the
 vLLM image of release vpc-2026.12.05 (vLLM f247de72b) unchanged. The other
-fixes of 2 Dec were to the host-memory tier, which this profile does not use.
-build-release.sh applies it to the vLLM image's own copy of the file.
+fixes of 2 Dec were to the host-memory tier of earlier releases, which this
+profile does not use; its host-memory pool is HiSparse's
+(vllm-hisparse-cc.patch). build-software.sh applies it with `patch -p0` in the
+vLLM image's site-packages.
 
 --- vllm/v1/conf_compute_utils.py
 +++ vllm/v1/conf_compute_utils.py

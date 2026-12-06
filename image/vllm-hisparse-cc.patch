@@ -1,0 +1,91 @@
+HiSparse under confidential computing: the vLLM side (bespoke, Dec 2026).
+Applied with `patch -p0` in the vLLM image's site-packages by
+image/build-software.sh, together with image/hisparse/cc_backend.py and
+cc_graph.py, which it copies into vllm/v1/hisparse/.
+
+- platforms/cuda.py: with CC on, HiSparse uses CCHiSparseBackend.
+- v1/hisparse/runtime.py: the backend allocates the host KV pool (ordinary
+  enclave memory; cudaHostRegister is refused under CC).
+- v1/worker/gpu/cudagraph_utils.py: FULL decode graphs are captured as
+  segments broken only at the HiSparse swap (cc_graph.py).
+- v1/core/block_pool.py: GPU copies of pages already saved in the host pool go
+  back to the free queue ahead of cached pages, so a new long prompt reuses
+  them before it evicts the saved state of finished conversations.
+
+--- vllm/platforms/cuda.py
++++ vllm/platforms/cuda.py
+@@ -273,6 +273,8 @@
+ 
+     @classmethod
+     def get_hisparse_backend_cls(cls) -> str | None:
++        if _detect_confidential_compute():
++            return "vllm.v1.hisparse.cc_backend.CCHiSparseBackend"
+         return "vllm.v1.hisparse.backend.CUDAHiSparseBackend"
+ 
+     @classmethod
+--- vllm/v1/hisparse/runtime.py
++++ vllm/v1/hisparse/runtime.py
+@@ -217,6 +217,9 @@
+ 
+ def allocate_pinned_host_pool(size: int) -> tuple[torch.Tensor, torch.Tensor]:
+     """Allocate and deterministically register an exact-size host KV region."""
++    _alloc = getattr(get_hisparse_backend(), "allocate_host_pool", None)
++    if _alloc is not None:
++        return _alloc(size)
+     page = 4096
+     padded_size = round_up(size, page)
+     backing = torch.empty(padded_size + page, dtype=torch.int8, device="cpu")
+--- vllm/v1/worker/gpu/cudagraph_utils.py
++++ vllm/v1/worker/gpu/cudagraph_utils.py
+@@ -57,6 +57,10 @@
+ from vllm.v1.worker.gpu.model_states.interface import ModelState
+ from vllm.v1.worker.ubatch_utils import check_ubatch_thresholds, get_num_ubatches
+ from vllm.v1.worker.utils import AttentionGroup, clear_layer_kv_caches
++from vllm.v1.hisparse.cc_graph import (
++    full_graph_capture as _hscc_full_graph_capture,
++    new_full_graph as _hscc_new_full_graph,
++)
+ 
+ if TYPE_CHECKING:
+     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+@@ -524,7 +528,7 @@
+                         assert desc not in self.graphs, (
+                             f"Graph already captured for {desc}"
+                         )
+-                        graph = torch.cuda.CUDAGraph()
++                        graph = _hscc_new_full_graph()
+                         # Sync offloader's copy stream before capture.
+                         # Ensure any pre-capture prefetches from offloader are complete.
+                         get_offloader().sync_prev_onload()
+@@ -533,7 +537,7 @@
+                             free_before = torch.accelerator.get_memory_info()[0]
+                         with (
+                             capture_pool(self.pool, self.vllm_config) as pool,
+-                            torch.cuda.graph(
++                            _hscc_full_graph_capture(
+                                 graph, pool, stream=self._capture_stream(desc)
+                             ),
+                         ):
+--- vllm/v1/core/block_pool.py
++++ vllm/v1/core/block_pool.py
+@@ -12,6 +12,8 @@
+     KVCacheEvent,
+ )
+ from vllm.logger import init_logger
++import os as _os
++_UNPIN_BEFORE_CACHED = _os.environ.get("VLLM_HISPARSE_UNPIN_LANE", "before_cached") == "before_cached"
+ from vllm.multimodal.utils import get_mm_features_in_window
+ from vllm.utils.gc_utils import gc_untrack
+ from vllm.v1.core.kv_cache_metrics import KVCacheMetricsCollector
+@@ -746,7 +748,10 @@
+             self._reuse_watchers[block.block_id] = on_reuse
+             if block.ref_cnt == 0:
+                 released.append(block)
+-        self.free_block_queue.append_n(released)
++        if _UNPIN_BEFORE_CACHED:
++            self.free_block_queue.insert_before_cached(released)
++        else:
++            self.free_block_queue.append_n(released)
+ 
+     def deprioritize_blocks(self, blocks: Iterable[KVCacheBlock]) -> None:
+         """Deprioritize free blocks so they are evicted after uncached blocks

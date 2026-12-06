@@ -81,7 +81,7 @@ type Proxy struct {
 	Aliases      map[string]bool
 	ModelCreated int64
 	MaxBody      int64
-	Budget       int           // live-context budget per subscription (131072)
+	Budget       int           // live-context budget per subscription (262144)
 	MaxOutput    int           // answer cap (32768)
 	QueueWait    time.Duration // how long a request waits for room in its subscription's budget (60 s)
 	GPUWait      time.Duration // how long a request waits in the GPU line, counted from arrival (5 min)
