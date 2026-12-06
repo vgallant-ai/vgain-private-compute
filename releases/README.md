@@ -8,6 +8,9 @@ is deployed:
 * for a replica up to vpc-2026.12.04-4, `wheels.list`: every Python package's
   published wheel (later replicas are built on the vLLM project's image, pinned
   by digest in their Dockerfile; see docs/REPRODUCE.md);
+* for a replica from vpc-2026.12.06-1, `SOFTWARE`: its software disk's base
+  image, root hash, hash offset, size and the tool versions that built it
+  (`image/build-software.sh`);
 * for a broker, `accept.json` and `trustee-accept.json`.
 
 Each push that changes this directory runs

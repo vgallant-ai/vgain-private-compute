@@ -33,8 +33,12 @@ REG=ghcr.io/vgallant-ai/vpc-replica image/build-release.sh vpc-<date>-<n>
 ```
 
 Each script pushes the image and prints its digest. The replica build also
-checks that every Python package file equals its published wheel, except the
-files `image/vllm-cc-fixes.patch` changes.
+builds the software disk (`image/build-software.sh`) and prints its root hash
+and hash offset, which go into `DISKS["sw"]` in `deploy/mkdeploy.py`; copy
+its `SOFTWARE` file to `releases/<release>/`. It checks that every Python
+package file on the disk equals the vLLM image's, except the files the two
+patches change or add, and that the image's files equal the vLLM image's
+except what the Dockerfile adds (`image/layer_check.py`).
 
 ## 3. Measure
 

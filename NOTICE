@@ -8,9 +8,13 @@ its own license; LICENSE section 4 does not restrict it.
   Generated from attestation.proto of Confidential Containers Trustee
   (https://github.com/confidential-containers/trustee), Apache License 2.0.
 
-* image/vllm-cc-fixes.patch
-  A change to vLLM (https://github.com/vllm-project/vllm). Its context lines
+* image/vllm-cc-fixes.patch, image/vllm-hisparse-cc.patch
+  Changes to vLLM (https://github.com/vllm-project/vllm). Their context lines
   are vLLM's, Apache License 2.0.
+
+* image/hisparse/cc_backend.py, image/hisparse/cc_graph.py
+  Extensions of vLLM's HiSparse module, built on its interfaces and installed
+  into vLLM on the software disk; Apache License 2.0, as vLLM.
 
 * internal/nras/certs/*.der
   NVIDIA's published GPU attestation signing certificates.

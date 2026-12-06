@@ -14,7 +14,7 @@ Last full review: **4 Dec 2026**.
 | CoCo Trustee | v0.23.0 Attestation Service, in its own TDX enclave | The `vpc-trustee` front accepts only `tdx` and `nvidia` evidence. |
 | go-tdx-guest | v0.3.1 | The broker's own quote check and `vgain-attest`. |
 | NVIDIA GPU | RTX PRO 6000 Blackwell, VBIOS 98.02.AF.00.01, guest driver **615.71.09** | The driver comes with Kata 4.4's GPU guest image. `nvidia-ml-py` 13.615.71. |
-| vLLM | 0.34.0rc1.dev778+g95be27ae6: main at **18 Nov 2026** | Plus `image/vllm-cc-fixes.patch` and nothing else (`image/record_check.py`). |
+| vLLM | The vLLM project's image at commit `f247de72b` (CUDA 13.2, Python 3.14), by digest | On the software disk, plus `image/vllm-cc-fixes.patch`, `image/vllm-hisparse-cc.patch` and the two files in `image/hisparse/`, and nothing else (`image/record_check.py`, `image/layer_check.py`). |
 
 ## How They Are Watched
 

@@ -10,8 +10,10 @@ Results of each run: [Results](#results).
 |---|---|---|
 | Source | The release names a commit. Each image carries it in `/opt/vpc/SOURCE_COMMIT`. | 1 |
 | Go programs (`vpc-term`, `vpc-broker`, `vpc-trustee`) | They rebuild **byte for byte** from that commit. | 2 |
-| The replica's base (from `vpc-2026.12.05-1`) | The image's lower layers **are the vLLM project's published image**, pinned by digest, unchanged. The layers on top add only what the Dockerfile says. | 3 |
-| The replica's Python packages | From `vpc-2026.12.05-1`: every file equals the vLLM image's own, except the one file `image/vllm-cc-fixes.patch` changes, which equals the vLLM image's file plus the patch. Earlier releases: every file equals a file of a **published wheel**, except the three files the patch changed then. | 3 |
+| The replica's base (from `vpc-2026.12.06-1`) | The image is **the vLLM project's published image**, pinned by digest, file for file, with `/usr/local` emptied and only what the Dockerfile adds. | 3 |
+| The replica's software disk (from `vpc-2026.12.06-1`) | It **rebuilds to the same dm-verity root hash** the policy measures: the vLLM image's `/usr/local` with the two reviewed patches and the two files they add. | 3 |
+| The replica's base (`vpc-2026.12.05-1`) | The image's lower layers **are the vLLM project's published image**, pinned by digest, unchanged. The layers on top add only what the Dockerfile says. | 3 |
+| The replica's Python packages | From `vpc-2026.12.06-1`: every file equals the vLLM image's own, except the files the two patches change or add. `vpc-2026.12.05-1`: every file equals the vLLM image's own, except the one file `image/vllm-cc-fixes.patch` changes, which equals the vLLM image's file plus the patch. Earlier releases: every file equals a file of a **published wheel**, except the three files the patch changed then. | 3 |
 | Bytecode | Every `.pyc` holds the compiled code of the source beside it. | 3 |
 | The rest of the replica image | OS packages added by the Dockerfile come from Ubuntu's signed archive and match their checksums. The profile and helpers equal the source. Earlier releases: the interpreter is a published CPython build, the base is a pinned Ubuntu image, and the CUDA home is the symlinks in `image/cudahome.links`. | 4 |
 | Trustee's Attestation Service | It is CoCo's own published image for Trustee v0.23.0, pinned by digest. | 5 |
@@ -26,6 +28,7 @@ Results of each run: [Results](#results).
 - `deploy/out/<release>-<kind>-prod/`: the workload as applied, with images pinned by digest (`<kind>.yaml`), the policy inputs (`settings/`, `initdata.toml`) and the initdata the quote measures (`initdata.measured.toml`).
 - The release manifest, signed by our GitHub Actions release workflow on a GitHub-hosted runner and logged in the public Rekor log. Get and check it as in [VERIFY.md Step 3](VERIFY.md#step-3-get-the-release-manifest-and-check-its-signature).
 - For a replica up to `vpc-2026.12.04-4`, `releases/<release>/wheels.list`: the published wheel of every Python package, with its URL and SHA-256. From `vpc-2026.12.05-1` the replica is built on the vLLM project's image, which `image/build-release.sh` names by digest (`BASE`) at the release's source commit.
+- For a replica from `vpc-2026.12.06-1`, `releases/<release>/SOFTWARE`: the software disk's base image, root hash, hash offset, size and the `mkfs.erofs` and `veritysetup` versions that built it.
 - For a broker, `releases/<release>/accept.json` and `trustee-accept.json`: the replica and Trustee measurements it may certify. They are inputs of its policy.
 
 ## What You Need
@@ -73,9 +76,76 @@ The build flags remove everything that depends on the machine, the path or the t
 
 ## Step 3. Check the Replica's Python Packages
 
-Releases from `vpc-2026.12.05-1` on are built on the vLLM project's own published image. Earlier replica releases ran a virtual environment installed from published wheels: for those, follow [Releases Up to vpc-2026.12.04-4](#releases-up-to-vpc-20261204-4).
+Releases from `vpc-2026.12.05-1` on are built on the vLLM project's own published image. From `vpc-2026.12.06-1` the software (CUDA, the Python packages, vLLM) is not in the image: it is on a separate read-only disk sealed with dm-verity, which the enclave mounts at `/usr/local` after checking its root hash against the measured policy, as it does the model disk. Follow the section for your release. Earlier replica releases ran a virtual environment installed from published wheels: for those, follow [Releases Up to vpc-2026.12.04-4](#releases-up-to-vpc-20261204-4).
 
-### Releases From vpc-2026.12.05-1
+### Releases From vpc-2026.12.06-1
+
+`image/build-release.sh` names the vLLM image by digest (`BASE`). The release has two parts:
+
+- **The image.** The vLLM image with `/usr/local` emptied, two Ubuntu packages and `/opt/vpc` added, flattened into one layer with the vLLM image's configuration (plus `PYTHONDONTWRITEBYTECODE=1` and our entrypoint).
+- **The software disk.** The vLLM image's `/usr/local` with two reviewed patches applied, `image/vllm-cc-fixes.patch` and `image/vllm-hisparse-cc.patch`, and the two files the second one uses, `image/hisparse/cc_backend.py` and `image/hisparse/cc_graph.py`. `image/build-software.sh` builds it as an uncompressed EROFS image with a dm-verity hash tree after the data. The policy measures its root hash and hash offset (`VPC_SW_ROOTHASH`, `VPC_SW_HASHOFFSET`), and the signed manifest names them under `software_disk`.
+
+**The image, file by file.** Export both images and compare every file by type, mode, owner, size, content and link target:
+
+```sh
+BASE=$(sed -n 's/^BASE=${BASE:-\(.*\)}$/\1/p' ../src/image/build-release.sh)
+docker pull "$BASE"
+docker image inspect "$IMG" --format '{{len .RootFS.Layers}}'      # 1
+docker export "$(docker create "$BASE" true)" > /tmp/base.tar
+docker export "$(docker create "$IMG" true)" > /tmp/image.tar
+python3 -I ../src/image/layer_check.py /tmp/base.tar /tmp/image.tar
+```
+
+It lists every difference outside `/usr/local` and marks the ones it does not expect. The expected ones are `/opt/vpc`, the files of the Ubuntu packages the Dockerfile adds or upgrades (from dpkg's own file lists), dpkg's records of them, and the empty files Docker creates in every container. Its last line ends with `unexpected 0`.
+
+**The configuration.** The image runs with the vLLM image's environment plus one variable:
+
+```sh
+env() { docker image inspect "$1" --format '{{range .Config.Env}}{{println .}}{{end}}' | sort; }
+diff <(env "$BASE") <(env "$IMG")                     # > PYTHONDONTWRITEBYTECODE=1
+docker image inspect "$IMG" --format '{{json .Config.Entrypoint}}'   # ["/opt/vpc/entrypoint.sh"]
+```
+
+**The software disk.** Rebuild it from the source at the release's commit. You need Docker, `mkfs.erofs` and `veritysetup`; the versions used are in `releases/$REL/SOFTWARE`, and the root hash depends on the `mkfs.erofs` version:
+
+```sh
+(cd ../src && image/build-software.sh /tmp/sw)                # about 24 GB of disk
+grep -E 'ROOTHASH|HASHOFFSET' /tmp/sw/SOFTWARE
+grep -A1 -E 'VPC_SW_(ROOTHASH|HASHOFFSET)' deploy/out/$REL-slots-prod/slots.yaml
+```
+
+The root hash and hash offset equal the ones the policy measures (and the manifest's `software_disk`). The root hash covers every byte of the disk, so the disk the enclave mounts is the one you built.
+
+**The disk's Python packages** equal the vLLM image's, file for file, except the patched files. `record_check.py` checks every file against the hashes in its package's `RECORD`. Run it in the vLLM image and in ours with the rebuilt disk mounted:
+
+```sh
+SP=/usr/local/lib/python3.14/dist-packages
+chk() { docker run --rm --network none --entrypoint python3 -v "$PWD/image/record_check.py:/x/record_check.py:ro" "$@" -I /x/record_check.py $SP | sort; }
+diff <(chk "$BASE") <(chk -v /tmp/sw/usr-local:/usr/local:ro "$IMG")
+```
+
+It prints a `MOD` line for each file the patches change and an `EXTRA` line for each file they add:
+
+```
+> EXTRA vllm/v1/hisparse/cc_backend.py
+> EXTRA vllm/v1/hisparse/cc_graph.py
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/platforms/cuda.py
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/conf_compute_utils.py
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/core/block_pool.py
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/hisparse/runtime.py
+> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/worker/gpu/cudagraph_utils.py
+```
+
+`build-software.sh` makes those files by applying the patches to the vLLM image's files, so the matching root hash already shows they are the vLLM files plus the patches. The patched files have no bytecode on the disk; the replica compiles them in memory at start.
+
+**Bytecode.** Compile each source again with the image's own interpreter and compare with its `.pyc`:
+
+```sh
+docker run --rm --network none --entrypoint python3 -v /tmp/sw/usr-local:/usr/local:ro \
+  -v "$PWD/image/pyc_check.py:/x/pyc_check.py:ro" "$IMG" -I /x/pyc_check.py $SP /usr/lib/python3.14   # "… 0 problems"
+```
+
+### Release vpc-2026.12.05-1
 
 `image/build-release.sh` names the vLLM image by digest (`BASE`). The Dockerfile adds four layers on top of it: two Ubuntu packages, `/opt/vpc`, the one patched vLLM file, and that file's bytecode. One local change sits on top of vLLM: `image/vllm-cc-fixes.patch`, which you can read in the repository.
 
@@ -180,7 +250,7 @@ Python runs bytecode from `__pycache__` instead of the source when the bytecode'
 
 ### Releases From vpc-2026.12.05-1
 
-The interpreter, CUDA and everything else below `/opt/vpc` come from the vLLM image's layers, which Step 3 showed are unchanged.
+The interpreter, CUDA and everything else below `/opt/vpc` come from the vLLM image's layers, which Step 3 showed are unchanged. From `vpc-2026.12.06-1`, Step 3's `layer_check.py` shows the same file by file (and CUDA is on the software disk); the checks below apply to both.
 
 **OS packages.** The Dockerfile installs `cryptsetup-bin` and `dmsetup` from Ubuntu's main archive, checked against Ubuntu's archive key, and records every installed version in `/opt/vpc/PACKAGES`:
 
@@ -268,9 +338,11 @@ The SHA-384 equals `td.mr_config_id` in `releases/$REL/release.json`, the signed
 ## Known Limits
 
 - **Image digests are not byte-reproducible.** Docker's builder records file times and a creation time, so a rebuilt image gets another digest. That is why Steps 2–5 check the content of the image *at the digest the policy pins*, rather than rebuilding the digest.
+- **The software disk rebuilds only with the same tools.** The root hash depends on every byte, and `mkfs.erofs` lays files out differently across versions. Use the `mkfs.erofs` and `veritysetup` versions the release names. Two builds of `vpc-2026.12.06-1` on different file systems (ext4 and tmpfs) gave the same root hash.
+- **The vLLM image's own FlashInfer timing kernel** needs `cusparse.h`, which that image does not ship. It is an optional kernel that only records times; vLLM skips it, and the software disk, like the vLLM image, does not have it.
 - **The vLLM project's image is taken as published.** From `vpc-2026.12.05-1`, Step 3 shows that the replica adds nothing to that image beyond what the Dockerfile says. It does not rebuild the vLLM image itself. vLLM's own build installs a few compiled FlashInfer kernels that no package file list names; `record_check.py` reports them as `EXTRA` in the vLLM image and in ours alike.
 - **The replica's compiled-kernel cache** (`/opt/vpc/cache`, about 344 MB, releases up to `vpc-2026.12.04-4`; later ones carry none) is copied from a run of the same release in the debug twin, so the replica does not compile GPU kernels at every start. Those kernels are compiled for this GPU and are not rebuilt from source here. They run inside the measured image like the rest of it.
-- **MRTD and RTMR0–2 are read from quotes, not recomputed.** They are fixed by Kata 4.4.0's TD firmware, guest kernel and kernel command line, and are the same for every release of a kind. Recomputing them from Kata's published artifacts is not part of this procedure yet.
+- **MRTD and RTMR0–2 are read from quotes, not recomputed.** They are fixed by Kata 4.4.0's TD firmware, guest kernel and kernel command line, and by the TD's memory size and vCPU count, so they change when a release changes those (`vpc-2026.12.06-1`: 184 GiB, 32 vCPUs). Recomputing them from Kata's published artifacts is not part of this procedure yet.
 - **OS packages are checked with `dpkg --verify`**, which compares each file with the checksums the package lists. It does not compare the files with the `.deb`s in Ubuntu's archive.
 - **The venv's own files** (releases up to `vpc-2026.12.04-4`: `pyvenv.cfg`, the `bin/` scripts uv wrote) are not compared with anything. They are short text files to read.
 
