@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.04-4"
-	nextRel    = "vpc-2026.12.06-1" // recorded with brokerRel before it is deployed
-	brokerRel  = "vpcb-2026.12.06-1"
+	replicaRel = "vpc-2026.12.06-1"
+	nextRel    = "vpc-2026.12.07-1" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.07-1"
 	trusteeRel = "vpct-2026.12.03-4"
 )
 
@@ -60,7 +60,7 @@ func TestCommittedReleases(t *testing.T) {
 	if p.Initdata.SHA384 != rep.TD.MRConfigID || p.TD.MRConfigID != rep.TD.MRConfigID {
 		t.Fatalf("MRCONFIGID %s, initdata %s", p.TD.MRConfigID, p.Initdata.SHA384)
 	}
-	if len(p.ModelDisks) != 2 || p.ModelDisks[0].Role != "draft" || p.ModelDisks[1].Role != "main" {
+	if len(p.ModelDisks) != 1 || p.ModelDisks[0].Role != "main" {
 		t.Fatalf("model disks %+v", p.ModelDisks)
 	}
 	for _, d := range p.ModelDisks {
@@ -86,8 +86,8 @@ func TestCommittedReleases(t *testing.T) {
 	if len(st.Subject) != 2 || st.Subject[0].Name != "ghcr.io/vgallant-ai/vpc-replica" || st.Subject[1].Digest["sha384"] != rep.TD.MRConfigID {
 		t.Fatalf("subjects %+v", st.Subject)
 	}
-	if p.Software != nil {
-		t.Fatalf("%s has no software disk: %+v", replicaRel, p.Software)
+	if p.Software == nil {
+		t.Fatalf("%s has a software disk", replicaRel)
 	}
 	// The same inputs give the same bytes (what a verifier relies on).
 	if _, b2 := predicate(t, o, rep); !bytes.Equal(b, b2) {
@@ -95,10 +95,11 @@ func TestCommittedReleases(t *testing.T) {
 	}
 
 	// From vpc-2026.12.06-1 the software is on its own dm-verity disk, which
-	// the manifest names with the base image it is built from.
+	// the manifest names with the base image it is built from. vpc-2026.12.07-1
+	// changes only the terminator (it sets the clock), so the disk is the same.
 	np, _ := predicate(t, o, readRel(t, repo, nextRel))
 	if sw := np.Software; sw == nil || len(sw.VerityRoot) != 64 || sw.HashOffset%4096 != 0 ||
-		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") {
+		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") || *sw != *p.Software {
 		t.Fatalf("software disk %+v", np.Software)
 	}
 	if len(np.ModelDisks) != 1 || np.ModelDisks[0].Role != "main" {
@@ -221,7 +222,7 @@ func TestRefusals(t *testing.T) {
 	})
 	t.Run("model disk not the measured one", func(t *testing.T) {
 		d := fakeRepo(t, repo, rep)
-		edit(t, filepath.Join(d, "deploy", "models.json"), `"fingerprint": "389f`, `"fingerprint": "489f`)
+		edit(t, filepath.Join(d, "deploy", "models.json"), `"fingerprint": "e3cb`, `"fingerprint": "f3cb`) // the main disk of replicaRel
 		wantErr(t, Options{Repo: d, Commit: commit}, rep, "does not match the measured root")
 	})
 	t.Run("release named in the wrong place", func(t *testing.T) {
