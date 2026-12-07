@@ -256,11 +256,11 @@ The interpreter, CUDA and everything else below `/opt/vpc` come from the vLLM im
 
 ```sh
 docker cp $C:/opt/vpc/PACKAGES - | tar -xO | grep -E '^(cryptsetup-bin|dmsetup|libpopt0)='
-docker run --rm --network none --entrypoint dpkg "$IMG" --verify \
+docker run --rm --network none -v /tmp/sw/usr-local:/usr/local:ro --entrypoint dpkg "$IMG" --verify \
   | grep -vE '^missing +(/usr/share/(man|doc|locale)/|/var/(cache|lib|log)/apt)'   # prints nothing
 ```
 
-`dpkg --verify` prints a line with `5` in its third column for any file whose content differs from the package's checksum, and there is none.
+`dpkg --verify` prints a line with `5` in its third column for any file whose content differs from the package's checksum, and there is none. From `vpc-2026.12.06-1`, run it with the software disk you rebuilt in Step 3 mounted at `/usr/local`, as the enclave runs: CUDA's packages install under `/usr/local/cuda-13.2`, which is on the disk, so without it `dpkg` lists those files as `missing`. For `vpc-2026.12.05-1`, leave out the `-v` mount: that image carries CUDA in its own layers.
 
 **Serving profile and helpers.** As in the earlier releases below: `/opt/vpc/profile`, `/opt/vpc/entrypoint.sh` and `/opt/vpc/gpu_evidence.py` are copies of the source's `image/profile/`, `image/entrypoint.sh` and `image/gpu_evidence.py`. The image has no `/opt/vpc/cudahome` and no `/opt/vpc/cache`.
 
@@ -349,6 +349,21 @@ The SHA-384 equals `td.mr_config_id` in `releases/$REL/release.json`, the signed
 ## Results
 
 The whole procedure was first run on 3 Dec 2026, on releases built before this repository was published. Those releases came from the code's private history, so their source commits are not here and they are not listed. Results for each public release are added to this section, starting with the first one.
+
+### 7 Dec 2026: Replica vpc-2026.12.06-1 and Broker vpcb-2026.12.06-1
+
+Run on 7 Dec 2026 from a fresh clone (commit `788cb60ed22c`), with Go 1.27.4 and the Kata 4.4.0 tools named above, on the two releases serving at the time.
+
+| Release | Source | Step 2 program (SHA-256 of the rebuild) | MRCONFIGID (Step 6) |
+|---|---|---|---|
+| Replica `vpc-2026.12.06-1` | `49d2b6a667af` | `vpc-term` `c3621848e8308654…`, byte for byte | `2bdcd9ec7b744889…` |
+| Broker `vpcb-2026.12.06-1` | `cce0d1a603ed` | `vpc-broker` `2e5fb56726b27e77…`, byte for byte | `998cae23e92353f1…` |
+
+- **Step 1.** The image's `SOURCE_COMMIT` and `RELEASE` equal the release record.
+- **Step 3 (replica).** `layer_check.py` found 21,465 files equal to the vLLM image's (on 29 only the times differ), the vLLM image's 180,575 files under `/usr/local` absent (they are on the software disk), and 0 unexpected. The only change to the environment is `PYTHONDONTWRITEBYTECODE=1`. The software disk rebuilt to root hash `0cd5ebd65cf3…` and hash offset 23,710,687,232, the ones the policy measures. `record_check.py` printed exactly the two `EXTRA` and five `MOD` lines listed above. `pyc_check.py`: 35,502 bytecode files checked, 0 problems.
+- **Step 4 (replica).** The package versions are as listed. With the rebuilt software disk mounted, `dpkg --verify` printed nothing. Without it, it listed the 2,393 files of CUDA's packages under `/usr/local/cuda-13.2` as `missing`: this run found that, and the Step 4 command above now mounts the disk. `entrypoint.sh`, `gpu_evidence.py` and the serving profile equal the source; there is no `/opt/vpc/cudahome` and no `/opt/vpc/cache`.
+- **Step 6.** Both dry runs left `deploy/out/` unchanged, and each `initdata.measured.toml` hashes to the MRCONFIGID in its release record.
+- **Also checked: replica `vpc-2026.12.07-1`** (source `ed23746e2e67`), which changes only `vpc-term` (the enclave now sets its clock from the NTS servers). Its `vpc-term` rebuilds byte for byte (`a9b5d5a37509dc4a…`), its software disk has the same root hash and offset, and its dry run's `initdata.measured.toml` hashes to its MRCONFIGID `1e271d98fcd886cf…`.
 
 ### 4 Dec 2026: the Three Releases Then Live
 
