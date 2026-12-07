@@ -13,6 +13,14 @@
 // The host can still delay or drop the exchange, which stops the service but
 // reveals nothing (availability is not protected), and it can shift the
 // clock by up to MaxSkew, which every expiry check here tolerates.
+//
+// With Step set, the checker also sets the clock, the way chrony's makestep
+// does: when at least Quorum servers agree (within Agree of their median) that
+// the clock is more than StepOver off, it steps the clock by that median and
+// checks again. The step uses only authenticated answers, so the host can
+// bias it by no more than half the round trip it imposes (under the 15 s
+// query deadline), far less than MaxSkew. Without Step, a TD that the host
+// booted with its clock over MaxSkew off never becomes ready.
 package clockcheck
 
 import (
@@ -39,6 +47,11 @@ type Checker struct {
 	Query   func(ctx context.Context, server string) (time.Duration, error)
 	Log     *slog.Logger
 
+	// Step, if set, moves the clock by d (StepClock on Linux).
+	Step     func(d time.Duration) error
+	StepOver time.Duration // step only beyond this offset (1 s)
+	Agree    time.Duration // answers within this of the median count as agreeing (2 s)
+
 	once     sync.Once
 	mu       sync.Mutex
 	passedAt time.Time // carries the monotonic reading, which the host cannot set
@@ -52,6 +65,7 @@ type Result struct {
 	Answers int       `json:"answers"`
 	OK      bool      `json:"ok"`
 	Err     string    `json:"error,omitempty"`
+	Stepped string    `json:"stepped,omitempty"` // the step this check made, before it checked again
 }
 
 func (c *Checker) defaults() { c.once.Do(c.setDefaults) }
@@ -75,6 +89,12 @@ func (c *Checker) setDefaults() {
 	if c.Query == nil {
 		c.Query = Query
 	}
+	if c.StepOver <= 0 {
+		c.StepOver = time.Second
+	}
+	if c.Agree <= 0 {
+		c.Agree = 2 * time.Second
+	}
 }
 
 // Query asks one server over NTS and returns its time minus ours.
@@ -97,9 +117,8 @@ func Query(ctx context.Context, server string) (time.Duration, error) {
 	return r.ClockOffset, nil
 }
 
-// Check asks every server at once and records the result.
-func (c *Checker) Check(ctx context.Context) error {
-	c.defaults()
+// ask queries every server at once.
+func (c *Checker) ask(ctx context.Context) (offs []time.Duration, errs []string) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	type answer struct {
@@ -116,8 +135,6 @@ func (c *Checker) Check(ctx context.Context) error {
 			ch <- answer{off, err}
 		}()
 	}
-	var offs []time.Duration
-	var errs []string
 	for range c.Servers {
 		a := <-ch
 		if a.err != nil {
@@ -126,20 +143,64 @@ func (c *Checker) Check(ctx context.Context) error {
 		}
 		offs = append(offs, a.off)
 	}
+	sort.Slice(offs, func(i, j int) bool { return offs[i] < offs[j] })
+	return offs, errs
+}
+
+// median of sorted, non-empty offs.
+func median(offs []time.Duration) time.Duration {
+	n := len(offs)
+	if n%2 == 0 {
+		return (offs[n/2-1] + offs[n/2]) / 2
+	}
+	return offs[n/2]
+}
+
+func abs(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// Check asks every server at once and records the result. With Step set, a
+// clock that a quorum agrees is more than StepOver off is stepped by their
+// median first, then checked again.
+func (c *Checker) Check(ctx context.Context) error {
+	c.defaults()
+	offs, errs := c.ask(ctx)
+	var stepped time.Duration
+	var stepErr error
+	if c.Step != nil && len(offs) >= c.Quorum {
+		med, agree := median(offs), 0
+		for _, o := range offs {
+			if abs(o-med) <= c.Agree {
+				agree++
+			}
+		}
+		if abs(med) > c.StepOver && agree >= c.Quorum {
+			if stepErr = c.Step(med); stepErr == nil {
+				stepped = med
+				offs, errs = c.ask(ctx)
+			}
+		}
+	}
 	res := Result{At: time.Now().UTC(), Answers: len(offs)}
+	if stepped != 0 {
+		res.Stepped = stepped.Round(time.Millisecond).String()
+	}
 	var err error
 	if len(offs) < c.Quorum {
 		err = fmt.Errorf("%d of %d time servers answered, %d needed: %s", len(offs), len(c.Servers), c.Quorum, strings.Join(errs, "; "))
 	} else {
-		sort.Slice(offs, func(i, j int) bool { return offs[i] < offs[j] })
-		med := offs[len(offs)/2]
-		if len(offs)%2 == 0 {
-			med = (offs[len(offs)/2-1] + offs[len(offs)/2]) / 2
-		}
+		med := median(offs)
 		res.Offset = med.Round(time.Millisecond).String()
-		if med > c.MaxSkew || med < -c.MaxSkew {
+		if abs(med) > c.MaxSkew {
 			err = fmt.Errorf("clock is off by %v, more than %v", med.Round(time.Millisecond), c.MaxSkew)
 		}
+	}
+	if err != nil && stepErr != nil {
+		err = fmt.Errorf("%w (stepping the clock failed: %v)", err, stepErr)
 	}
 	res.OK = err == nil
 	if err != nil {
@@ -170,6 +231,9 @@ func (c *Checker) Run(ctx context.Context) {
 			wait = 30 * time.Second
 		} else {
 			c.Log.Info("clock verified", "offset", c.Last().Offset)
+		}
+		if st := c.Last().Stepped; st != "" {
+			c.Log.Info("clock stepped from the time servers", "by", st)
 		}
 		select {
 		case <-ctx.Done():

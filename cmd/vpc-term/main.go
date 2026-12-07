@@ -275,7 +275,9 @@ func main() {
 	s.table = &home.Table{RDB: rdb, Self: cfg.Slot, Addr: net.JoinHostPort(cfg.PodIP, portOf(cfg.Listen)),
 		Slots: cfg.Slots, Busy: line.Busy, Log: log}
 
-	s.clock = &clockcheck.Checker{Servers: strings.Fields(os.Getenv("VPC_NTS_SERVERS")), Log: log}
+	// The replica also sets its clock from the time servers: the host sets a
+	// TD's clock at boot, and large TDs have started over a minute off.
+	s.clock = &clockcheck.Checker{Servers: strings.Fields(os.Getenv("VPC_NTS_SERVERS")), Step: clockcheck.StepClock, Log: log}
 	go s.clock.Run(ctx)
 	if len(cfg.EngineCmd) > 0 {
 		go s.superviseEngine(ctx, stop)

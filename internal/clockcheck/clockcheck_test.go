@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +69,53 @@ func TestGraceAndFailFast(t *testing.T) {
 	offs["a"], offs["b"] = time.Hour, time.Hour
 	if c.Check(context.Background()) == nil || c.OK() {
 		t.Fatal("a bad clock must fail at once")
+	}
+}
+
+// Step moves a clock that a quorum agrees is off, then checks again; it
+// never acts on a lone or split answer, or on a small offset.
+func TestStep(t *testing.T) {
+	cases := []struct {
+		name    string
+		offs    map[string]time.Duration
+		step    time.Duration // 0: no step
+		ok      bool
+		stepErr error
+	}{
+		{"booted 65 s behind", map[string]time.Duration{"a": 65 * time.Second, "b": 65100 * time.Millisecond, "c": 64900 * time.Millisecond}, 65 * time.Second, true, nil},
+		{"ahead, one server silent", map[string]time.Duration{"a": -90 * time.Second, "c": -90 * time.Second}, -90 * time.Second, true, nil},
+		{"one liar outvoted", map[string]time.Duration{"a": 70 * time.Second, "b": 70 * time.Second, "c": -time.Hour}, 70 * time.Second, true, nil},
+		{"small offset left alone", map[string]time.Duration{"a": 500 * time.Millisecond, "b": 600 * time.Millisecond}, 0, true, nil},
+		{"only one answers", map[string]time.Duration{"a": 2 * time.Hour}, 0, false, nil},
+		{"two disagree", map[string]time.Duration{"a": 70 * time.Second, "c": 2 * time.Hour}, 0, false, nil},
+		{"step refused", map[string]time.Duration{"a": 70 * time.Second, "b": 70 * time.Second}, 0, false, errors.New("operation not permitted")},
+	}
+	for _, tc := range cases {
+		offs := map[string]time.Duration{}
+		for k, v := range tc.offs {
+			offs[k] = v
+		}
+		var got time.Duration
+		c := &Checker{Servers: []string{"a", "b", "c"}, Query: fake(offs), Step: func(d time.Duration) error {
+			if tc.stepErr != nil {
+				return tc.stepErr
+			}
+			got += d
+			for k := range offs { // our clock moved, so every server now sees it closer
+				offs[k] -= d
+			}
+			return nil
+		}}
+		err := c.Check(context.Background())
+		if got != tc.step || (err == nil) != tc.ok || c.OK() != tc.ok {
+			t.Fatalf("%s: stepped %v, err %v", tc.name, got, err)
+		}
+		if (tc.step != 0) != (c.Last().Stepped != "") {
+			t.Fatalf("%s: result %+v", tc.name, c.Last())
+		}
+		if tc.stepErr != nil && !strings.Contains(err.Error(), "stepping the clock failed") {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
 	}
 }
 
