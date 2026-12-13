@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the VGAIN Private Compute replica image on the build host.
 #   build-release.sh <release name>      e.g. vpc-2026.12.05-1
-# Steps: build the software disk (the vLLM image's /usr/local with the two
-# reviewed patches, sealed with dm-verity: build-software.sh) and check that,
+# Steps: build the software disk (the vLLM image's /usr/local with the
+# reviewed HiSparse patch, sealed with dm-verity: build-software.sh) and check that,
 # among its Python packages, only the patched files differ from the vLLM
 # image's; add the profile, the terminator and the GPU helper; build on the
 # vLLM image with /usr/local emptied and flatten it into one layer with the
@@ -15,11 +15,12 @@ PROFILE=$HERE/profile                         # the serving profile, committed w
 CACHE=${CACHE:-}                             # optional kernel caches harvested from a twin run
 OUT=${OUT:-$HOME/vpc-release/$REL}
 REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/vpc-replica}
-# The vLLM project's Qwen4 image (vLLM f247de72b, CUDA 13.2, Python 3.14), by digest.
-BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae}
+# The vLLM project's nightly image of vLLM 5a571ad7f7 (13 Dec 2026, CUDA 13.2, Python 3.14; linux/amd64), by digest.
+# It serves Qwen4 natively and carries the conf_compute_utils fix the old cc-fixes patch made.
+BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:6bfdfb6c6b486eb3dc449974f8bd6ec8e80a91ec927467efe23b4979639e0720}
 SP=/usr/local/lib/python3.14/dist-packages
-# The files the two patches change, the two files the HiSparse change adds, and the plugins (image/plugins).
-FIXES="vllm/platforms/cuda.py vllm/v1/conf_compute_utils.py vllm/v1/core/block_pool.py vllm/v1/hisparse/runtime.py vllm/v1/worker/gpu/cudagraph_utils.py"
+# The files the patch changes, the two files the HiSparse change adds, and the plugins (image/plugins).
+FIXES="vllm/platforms/cuda.py vllm/v1/core/block_pool.py vllm/v1/hisparse/runtime.py vllm/v1/worker/gpu/cudagraph_utils.py"
 ADDED="vllm/v1/hisparse/cc_backend.py vllm/v1/hisparse/cc_graph.py $(cd "$HERE/plugins" && find . -name '*.py' | sed 's|^\./||' | sort | tr '\n' ' ')"
 # The plugins' minimal .dist-info directories carry no RECORD (record_check.py reports them as NORECORD).
 NORECORD="$(cd "$HERE/plugins" && ls -d *.dist-info | tr '\n' ' ')"

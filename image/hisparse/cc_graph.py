@@ -9,9 +9,9 @@ decode). Here a FULL graph is captured with vLLM's own
 BreakableCUDAGraphCapture (the sglang-style runtime-break mechanism vLLM
 already uses for breakable PIECEWISE). In FULL mode the stock
 `eager_break_during_capture` ops do not break, so the only breaks are the
-HiSparse `swap_in` calls added below: one per sparse-attention layer.
+HiSparse `resolve_residency` calls added below: one per sparse-attention layer.
 
-With no swap_in in a forward the capture holds a single graph segment and
+With no resolve_residency in a forward the capture holds a single graph segment and
 replays exactly like the stock FULL graph.
 """
 
@@ -74,7 +74,7 @@ def full_graph_capture(graph: Any, pool: Any, stream: torch.cuda.Stream | None =
     from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
 
     global _NUM_LOGGED
-    install_swap_in_break()
+    install_resolve_residency_break()
     torch.cuda.synchronize()
     stream = stream if stream is not None else torch.cuda.Stream()
     cap = BreakableCUDAGraphCapture(pool=pool)
@@ -89,8 +89,8 @@ def full_graph_capture(graph: Any, pool: Any, stream: torch.cuda.Stream | None =
 _INSTALLED = False
 
 
-def install_swap_in_break() -> None:
-    """Make every HiSparseRuntime.swap_in an eager break inside a capture."""
+def install_resolve_residency_break() -> None:
+    """Make every HiSparseRuntime.resolve_residency an eager break inside a capture."""
     global _INSTALLED
     if _INSTALLED:
         return
@@ -98,9 +98,9 @@ def install_swap_in_break() -> None:
     from vllm.utils.torch_utils import weak_ref_tensor
     from vllm.v1.hisparse.runtime import HiSparseRuntime
 
-    orig = HiSparseRuntime.swap_in
+    orig = HiSparseRuntime.resolve_residency
 
-    def eager_swap_in(self: HiSparseRuntime, **kw: Any) -> Any:
+    def eager_resolve(self: HiSparseRuntime, **kw: Any) -> Any:
         # The copy stream must order after the graph segments launched before
         # this break on the current stream; the indexer's logical_topk_ready
         # event was recorded inside a captured segment, so it can't be waited
@@ -114,7 +114,7 @@ def install_swap_in_break() -> None:
             group.logical_topk_ready = ev
 
     @functools.wraps(orig)
-    def swap_in(self: HiSparseRuntime, **kw: Any) -> Any:
+    def resolve_residency(self: HiSparseRuntime, **kw: Any) -> Any:
         cap = BreakableCUDAGraphCapture.current()
         if cap is None or not cap._capturing:
             return orig(self, **kw)
@@ -124,16 +124,16 @@ def install_swap_in_break() -> None:
         # captured forward and so never runs at replay) and whether the leader
         # prefetches the whole decode group.
         step = self._swap_step
-        resident = kw["resident"]
-        prefetch = resident.prefetch_decode_group
+        device_handle = kw["device_handle"]
+        prefetch = device_handle.prefetch_decode_group
 
         def replay() -> Any:
             self._swap_step = step
-            resident.prefetch_decode_group = prefetch
-            return eager_swap_in(self, **weak)
+            device_handle.prefetch_decode_group = prefetch
+            return eager_resolve(self, **weak)
 
         return cap.add_eager(replay)
 
-    HiSparseRuntime.swap_in = swap_in
+    HiSparseRuntime.resolve_residency = resolve_residency
     _INSTALLED = True
-    logger.info("HiSparse CC: swap_in is an eager break in FULL graph capture")
+    logger.info("HiSparse CC: resolve_residency is an eager break in FULL graph capture")

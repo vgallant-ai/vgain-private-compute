@@ -474,12 +474,12 @@ class CCHiSparseBackend(CUDAHiSparseBackend):
         _ring()  # allocate the fixed ring up front so RAM use is flat from start
         return _CCCacheOps(runtime)
 
-    def gather_resident_rows(
+    def gather_device_rows(
         self, source: torch.Tensor, destination: torch.Tensor, row_ids: torch.Tensor
     ) -> None:
         """Stock copy, done in chunks so it needs no second full-size buffer.
 
-        The stock version materialises every resident row in one temporary as
+        The stock version materialises every device row in one temporary as
         large as the staging buffer itself (2.4 GiB for 12 returning 110K
         conversations), which the warmup-sized memory budget does not cover.
         """
@@ -539,7 +539,7 @@ def _install_group_plan() -> None:
             return orig_stage(self, **kw)
         group = self.index_group
         _join_group(group)
-        resident = kw["resident"]
+        device_handle = kw["device_handle"]
         shared_rows = kw["shared_rows"]
         compute_stream = torch.accelerator.current_stream()
         if group.logical_topk_ready is not None and not in_piecewise_cudagraph():
@@ -547,8 +547,8 @@ def _install_group_plan() -> None:
         else:
             group.copy_stream.wait_stream(compute_stream)
         with group.copy_stream:
-            self._resolve_residency(
-                resident=resident,
+            self._launch_residency_kernel(
+                device_handle=device_handle,
                 req_id_per_token=kw["req_id_per_token"],
                 num_valid_rows=kw["num_valid_rows"],
                 block_table=kw["block_table"],
@@ -567,7 +567,7 @@ def _install_group_plan() -> None:
                 shared.swap_counts[shared_rows],
             )
             runtimes = [self]
-            if resident.prefetch_decode_group:
+            if device_handle.prefetch_decode_group:
                 runtimes.extend(group.followers)
             for rt in runtimes:
                 if rt._layer_ready_event is None:

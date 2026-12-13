@@ -3,8 +3,8 @@ server (the qwen4_hc_boundary operator, bench/op/qwen4_hc_boundary).
 
 A boundary is GatedResidual.combine_and_mix (models/qwen4_exp/nvidia/hyperconnection.py): combine the pending block
 output into the 4-stream residual, grouped Gemma RMSNorm, down + inject GEMM, SiLU, up GEMM + gated stream mean.
-vLLM runs it as hc_combine_norm -> down GEMM (+ SiLU) -> up GEMM + gate mix (or hc_up_gate_mix_triton with
-bench/e2e/plugin/hc_fused). With HC_CANDIDATE=<kernel.py> set, register() wraps combine_and_mix and sends a call to
+vLLM runs it as hc_combine_norm -> down GEMM (+ SiLU) -> up GEMM + gate mix (hc_up_gate_mix_triton on
+sm_120 above 32 rows). With HC_CANDIDATE=<kernel.py> set, register() wraps combine_and_mix and sends a call to
 the candidate's Model when every condition of the operator contract holds:
   - HC_CANDIDATE_MIN_N <= n <= 8192 rows (default 65: config P's decode steps, n <= 64, run in CUDA graphs and keep
     vLLM's path; prompt steps hold the prompt chunk plus the decoding users)

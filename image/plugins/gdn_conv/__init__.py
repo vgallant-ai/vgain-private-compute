@@ -16,7 +16,7 @@ and g, beta by fp32 ulps (bench/study/gdn_conv_bench.py), the same as vLLM's pur
 Mechanism: the module-level names causal_conv1d_fn and fused_post_conv_prep in qwen_gdn_linear_attn are wrapped.
 The conv wrapper runs the decode conv and remembers the prompt rows; the prep wrapper, called next on exactly those
 rows, runs gdn_prefill_conv (it needs a, b, A_log, dt_bias, which only the prep call receives).
-Loaded like bench/e2e/plugin/hc_fused (a minimal .dist-info on PYTHONPATH). Without GDN_CONV=1 it does nothing.
+Loaded like the other plugins in image/plugins (a minimal .dist-info on PYTHONPATH). Without GDN_CONV=1 it does nothing.
 The plugin logs once which path the first mixed step took ("gdn_conv" lines in docker logs).
 """
 import os

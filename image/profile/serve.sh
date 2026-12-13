@@ -1,7 +1,7 @@
 #!/bin/bash
-# Qwen4-35B-A3B production serving profile (6 Dec 2026): one GPU per replica, the vLLM project's Qwen4 image
-# (vllm/vllm-openai@sha256:5db74326..., vLLM f247de72b, Python 3.14) with two reviewed patches
-# (image/vllm-cc-fixes.patch, image/vllm-hisparse-cc.patch) on the software disk.
+# Qwen4-35B-A3B production serving profile: one GPU per replica, the vLLM project's nightly image
+# (vllm/vllm-openai@sha256:6bfdfb6c..., vLLM 5a571ad7f7 of 13 Dec 2026, Python 3.14) with one reviewed patch
+# (image/vllm-hisparse-cc.patch) on the software disk.
 #
 # Native precision throughout: BF16 weights, BF16 conversation memory (KV cache), BF16 indexer cache, the model's own
 # state dtypes. No FP8 KV, no speculative decoding.
@@ -12,8 +12,8 @@
 #                     65..8192 rows run moe_prefill_k14a.py (moe_candidate)
 #   sparse attention  the prompt-chunk rows of HiSparse's QSA call run qsa_prefill_b20p.py (qsa_candidate), which
 #                     addresses vLLM's whole KV buffer (QSA_FULL_KV)
-#   HC boundary       vLLM's own fused HC up projection + gate mix, which vLLM enables only on sm_90 (hc_fused), and
-#                     the prompt-step combine-and-mix runs hc_boundary_h10.py (hc_candidate)
+#   HC boundary       the prompt-step combine-and-mix runs hc_boundary_h10.py (hc_candidate); vLLM itself now fuses
+#                     the HC up projection + gate mix on sm_120
 #   GDN               vLLM's own fused GDN prompt conv also for steps that mix decode and prompt rows (gdn_conv)
 # 20 users at 256K context per GPU. HiSparse keeps each conversation's full KV in a fixed 101 GiB pool in enclave
 # memory and copies the rows each step needs to the GPU, so 20 x 256K conversations fit where the GPU alone holds
@@ -49,7 +49,7 @@ K=/usr/local/lib/vpc-kernels
 export VLLM_TUNED_CONFIG_FOLDER=$K/moe-configs \
   MOE_CANDIDATE=$K/moe_prefill_k14a.py MOE_CANDIDATE_MIN_N=65 MOE_CANDIDATE_MAX_N=8192 \
   QSA_CANDIDATE=$K/qsa_prefill_b20p.py QSA_FULL_KV=1 \
-  HC_FUSED=1 HC_CANDIDATE=$K/hc_boundary_h10.py GDN_CONV=1
+  HC_CANDIDATE=$K/hc_boundary_h10.py GDN_CONV=1
 HS='{"kv_connector":"HiSparseConnector","kv_role":"kv_both","kv_connector_extra_config":{"host_pool_gib":101}}'
 exec vllm serve "$MODEL" ${REV[@]+"${REV[@]}"} --served-model-name $NAMES \
   --host "$HOST" --port "$PORT" --disable-uvicorn-access-log \

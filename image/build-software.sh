@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the replica's software disk: the vLLM image's /usr/local (CUDA, Python
-# packages, vLLM) with the two reviewed vLLM patches, the prompt-step kernels
+# packages, vLLM) with the reviewed vLLM HiSparse patch, the prompt-step kernels
 # and their vLLM plugins (image/kernels, image/plugins), as a read-only EROFS image
 # sealed with dm-verity. The enclave mounts it at /usr/local after checking it
 # against the root hash in its measured policy, the way it mounts the model
@@ -30,9 +30,8 @@ c=$(docker create "$BASE" true); trap 'docker rm "$c" >/dev/null 2>&1 || true' E
 docker export "$c" | tar -x -p -C "$D" --strip-components=2 usr/local
 docker rm "$c" >/dev/null; trap - EXIT
 
-echo "== apply the patches"
+echo "== apply the patch"
 STAMP=$OUT/.stamp; touch "$STAMP"; sleep 1.1
-patch -p0 -d "$D/$PY" --no-backup-if-mismatch -s < "$HERE/vllm-cc-fixes.patch"
 patch -p0 -d "$D/$PY" --no-backup-if-mismatch -s < "$HERE/vllm-hisparse-cc.patch"
 install -m 644 "$HERE/hisparse/cc_backend.py" "$HERE/hisparse/cc_graph.py" "$D/$PY/vllm/v1/hisparse/"
 # The prompt-step kernels and the vLLM plugins that route to them (image/kernels, image/plugins). Each plugin is a

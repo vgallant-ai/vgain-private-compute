@@ -1,4 +1,0 @@
-Metadata-Version: 2.1
-Name: hc_fused
-Version: 0.1.0
-Summary: Use vLLM's fused HC up projection + gate mix (hc_up_gate_mix_triton) on sm_120 above a token threshold
