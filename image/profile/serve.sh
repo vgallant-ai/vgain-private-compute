@@ -57,7 +57,7 @@ exec vllm serve "$MODEL" ${REV[@]+"${REV[@]}"} --served-model-name $NAMES \
   --max-model-len 262144 --max-num-seqs 20 --max-num-batched-tokens 8192 \
   --gpu-memory-utilization 0.855 --kv-cache-dtype bfloat16 --max-cudagraph-capture-size 64 \
   --moe-backend triton \
-  --kv-transfer-config "$HS" --attention-config '{"hisparse_config":{"device_buffer_size":2051}}' \
+  --kv-transfer-config "$HS" --attention-config '{"hisparse_config":{"device_buffer_size":2176}}' \
   --mm-processor-cache-gb 0.5 \
   --enable-prefix-caching --enable-prompt-tokens-details \
   --reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4 \
