@@ -18,9 +18,11 @@ REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/
 # The vLLM project's Qwen4 image (vLLM f247de72b, CUDA 13.2, Python 3.14), by digest.
 BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae}
 SP=/usr/local/lib/python3.14/dist-packages
-# The files the two patches change, and the two files the HiSparse change adds.
+# The files the two patches change, the two files the HiSparse change adds, and the plugins (image/plugins).
 FIXES="vllm/platforms/cuda.py vllm/v1/conf_compute_utils.py vllm/v1/core/block_pool.py vllm/v1/hisparse/runtime.py vllm/v1/worker/gpu/cudagraph_utils.py"
-ADDED="vllm/v1/hisparse/cc_backend.py vllm/v1/hisparse/cc_graph.py"
+ADDED="vllm/v1/hisparse/cc_backend.py vllm/v1/hisparse/cc_graph.py $(cd "$HERE/plugins" && find . -name '*.py' | sed 's|^\./||' | sort | tr '\n' ' ')"
+# The plugins' minimal .dist-info directories carry no RECORD (record_check.py reports them as NORECORD).
+NORECORD="$(cd "$HERE/plugins" && ls -d *.dist-info | tr '\n' ' ')"
 # Exactly the Go that go.mod names (golang.org/dl installs it under ~/sdk).
 GOV=go$(sed -n 's/^go //p' "$REPO/go.mod")
 export DOCKER_HOST=${DOCKER_HOST:-unix:///run/user/$(id -u)/docker.sock} PATH=$HOME/sdk/$GOV/bin:$HOME/bin:/usr/local/go/bin:$PATH
@@ -46,7 +48,7 @@ python3 -I "$HERE/record_check.py" "$OUT/sw/usr-local/lib/python3.14/dist-packag
 chmod -R u+w "$OUT/usr"; rm -rf "$OUT/usr"
 dif=$(diff "$OUT/record_check.base" "$OUT/record_check.out" | grep '^[<>]' | sort || true)
 dist=$(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2)
-want=$( { for f in $FIXES; do echo "> MOD $dist $f"; done; for f in $ADDED; do echo "> EXTRA $f"; done; } | sort)
+want=$( { for f in $FIXES; do echo "> MOD $dist $f"; done; for f in $ADDED; do echo "> EXTRA $f"; done; for d in $NORECORD; do echo "> NORECORD $d"; done; } | sort)
 [ "$dif" = "$want" ] || { echo "UNEXPECTED DIFFERENCES:"; echo "$dif"; exit 1; }
 echo "vLLM image: changed or missing files vs RECORD: $(grep -c '^MOD\|^MISSING' "$OUT/record_check.base" || true)"
 echo "== profile, terminator, helper"

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the replica's software disk: the vLLM image's /usr/local (CUDA, Python
-# packages, vLLM) with the two reviewed vLLM patches, as a read-only EROFS image
+# packages, vLLM) with the two reviewed vLLM patches, the prompt-step kernels
+# and their vLLM plugins (image/kernels, image/plugins), as a read-only EROFS image
 # sealed with dm-verity. The enclave mounts it at /usr/local after checking it
 # against the root hash in its measured policy, the way it mounts the model
 # disk, so the software is read from disk on demand instead of being held in
@@ -34,6 +35,15 @@ STAMP=$OUT/.stamp; touch "$STAMP"; sleep 1.1
 patch -p0 -d "$D/$PY" --no-backup-if-mismatch -s < "$HERE/vllm-cc-fixes.patch"
 patch -p0 -d "$D/$PY" --no-backup-if-mismatch -s < "$HERE/vllm-hisparse-cc.patch"
 install -m 644 "$HERE/hisparse/cc_backend.py" "$HERE/hisparse/cc_graph.py" "$D/$PY/vllm/v1/hisparse/"
+# The prompt-step kernels and the vLLM plugins that route to them (image/kernels, image/plugins). Each plugin is a
+# package with a minimal .dist-info, so vLLM finds it through its `vllm.general_plugins` entry point; it does
+# nothing unless serve.sh sets its variable. The kernels and the tuned MoE tile table go outside the Python packages.
+for p in "$HERE"/plugins/*/; do
+  n=$(basename "$p"); install -d -m 755 "$D/$PY/$n"; install -m 644 "$p"* "$D/$PY/$n/"
+done
+install -d -m 755 "$D/lib/vpc-kernels/moe-configs"
+install -m 644 "$HERE"/kernels/*.py "$D/lib/vpc-kernels/"
+install -m 644 "$HERE"/kernels/moe-configs/*.json "$D/lib/vpc-kernels/moe-configs/"
 # The vLLM image's bytecode of a patched file no longer matches it. Remove it:
 # the replica runs with PYTHONDONTWRITEBYTECODE=1 and compiles those few files
 # in memory at start.

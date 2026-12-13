@@ -1,0 +1,2 @@
+[vllm.general_plugins]
+hc_fused = hc_fused:register

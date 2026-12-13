@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: gdn_conv
+Version: 0.1.0
+Summary: Use vLLM's fused GDN prefill conv + post-conv prep (gdn_prefill_conv) in mixed decode+prefill steps

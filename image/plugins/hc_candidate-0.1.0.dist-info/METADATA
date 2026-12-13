@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: hc_candidate
+Version: 0.1.0
+Summary: Run a candidate kernel for the HC boundary (combine_and_mix) of prompt steps

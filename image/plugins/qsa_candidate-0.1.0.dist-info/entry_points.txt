@@ -1,0 +1,2 @@
+[vllm.general_plugins]
+qsa_candidate = qsa_candidate:register
