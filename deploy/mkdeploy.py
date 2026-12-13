@@ -24,8 +24,9 @@ NS = "vpc"
 NODE = os.environ.get("VPC_NODE", "")
 DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name)
     # The software disk (image/build-software.sh): the vLLM image's /usr/local
-    # with the reviewed patches, mounted at /usr/local. Named after its release.
-    "sw": ("/dev/loop63", 23897399296, "0cd5ebd65cf3d4989b55f4f397f30096ee115e4be93f9cf010e9b58cacc3c9cf", 23710687232, "vpc-sw-20261206-1"),
+    # with the reviewed patches, mounted at /usr/local. Named after its release:
+    # vpc-2026.12.13-2 built it, and vpc-2026.12.13-3 builds the same bytes.
+    "sw": ("/dev/loop64", 24696287232, "0dcc8f30960cfe2a350be6197f6b3bee41d48ac5df11c631bfe8bb34247db22e", 24503332864, "vpc-sw-20261213-2"),
     # Modelwrap v0.3.0.
     # Qwen/Qwen4-35B-A3B. The volume is named after the model, so the previous
     # release's disks stay attached while the slots roll over one at a time.
