@@ -11,9 +11,9 @@ Results of each run: [Results](#results).
 | Source | The release names a commit. Each image carries it in `/opt/vpc/SOURCE_COMMIT`. | 1 |
 | Go programs (`vpc-term`, `vpc-broker`, `vpc-trustee`) | They rebuild **byte for byte** from that commit. | 2 |
 | The replica's base (from `vpc-2026.12.06-1`) | The image is **the vLLM project's published image**, pinned by digest, file for file, with `/usr/local` emptied and only what the Dockerfile adds. | 3 |
-| The replica's software disk (from `vpc-2026.12.06-1`) | It **rebuilds to the same dm-verity root hash** the policy measures: the vLLM image's `/usr/local` with the two reviewed patches and the two files they add. | 3 |
+| The replica's software disk (from `vpc-2026.12.06-1`) | It **rebuilds to the same dm-verity root hash** the policy measures: the vLLM image's `/usr/local` with the reviewed patches and the files the release adds (Step 3 lists them). | 3 |
 | The replica's base (`vpc-2026.12.05-1`) | The image's lower layers **are the vLLM project's published image**, pinned by digest, unchanged. The layers on top add only what the Dockerfile says. | 3 |
-| The replica's Python packages | From `vpc-2026.12.06-1`: every file equals the vLLM image's own, except the files the two patches change or add. `vpc-2026.12.05-1`: every file equals the vLLM image's own, except the one file `image/vllm-cc-fixes.patch` changes, which equals the vLLM image's file plus the patch. Earlier releases: every file equals a file of a **published wheel**, except the three files the patch changed then. | 3 |
+| The replica's Python packages | From `vpc-2026.12.06-1`: every file equals the vLLM image's own, except the files the patches change and the files the release adds. `vpc-2026.12.05-1`: every file equals the vLLM image's own, except the one file `image/vllm-cc-fixes.patch` changes, which equals the vLLM image's file plus the patch. Earlier releases: every file equals a file of a **published wheel**, except the three files the patch changed then. | 3 |
 | Bytecode | Every `.pyc` holds the compiled code of the source beside it. | 3 |
 | The rest of the replica image | OS packages added by the Dockerfile come from Ubuntu's signed archive and match their checksums. The profile and helpers equal the source. Earlier releases: the interpreter is a published CPython build, the base is a pinned Ubuntu image, and the CUDA home is the symlinks in `image/cudahome.links`. | 4 |
 | Trustee's Attestation Service | It is CoCo's own published image for Trustee v0.23.0, pinned by digest. | 5 |
@@ -83,7 +83,7 @@ Releases from `vpc-2026.12.05-1` on are built on the vLLM project's own publishe
 `image/build-release.sh` names the vLLM image by digest (`BASE`). The release has two parts:
 
 - **The image.** The vLLM image with `/usr/local` emptied, two Ubuntu packages and `/opt/vpc` added, flattened into one layer with the vLLM image's configuration (plus `PYTHONDONTWRITEBYTECODE=1` and our entrypoint).
-- **The software disk.** The vLLM image's `/usr/local` with two reviewed patches applied, `image/vllm-cc-fixes.patch` and `image/vllm-hisparse-cc.patch`, and the two files the second one uses, `image/hisparse/cc_backend.py` and `image/hisparse/cc_graph.py`. `image/build-software.sh` builds it as an uncompressed EROFS image with a dm-verity hash tree after the data. The policy measures its root hash and hash offset (`VPC_SW_ROOTHASH`, `VPC_SW_HASHOFFSET`), and the signed manifest names them under `software_disk`.
+- **The software disk.** The vLLM image's `/usr/local` with the reviewed patch `image/vllm-hisparse-cc.patch` applied and the two files it uses, `image/hisparse/cc_backend.py` and `image/hisparse/cc_graph.py`. From `vpc-2026.12.13-2` it also carries the prompt-step kernels in `image/kernels/` (installed at `/usr/local/lib/vpc-kernels`, with the tuned MoE tile table) and the four vLLM plugins in `image/plugins/` that route to them. Releases `vpc-2026.12.06-1` and `vpc-2026.12.07-1` applied a second patch, `image/vllm-cc-fixes.patch`, which vLLM has since fixed upstream. `image/build-software.sh` builds it as an uncompressed EROFS image with a dm-verity hash tree after the data. The policy measures its root hash and hash offset (`VPC_SW_ROOTHASH`, `VPC_SW_HASHOFFSET`), and the signed manifest names them under `software_disk`.
 
 **The image, file by file.** Export both images and compare every file by type, mode, owner, size, content and link target:
 
@@ -124,19 +124,36 @@ chk() { docker run --rm --network none --entrypoint python3 -v "$PWD/image/recor
 diff <(chk "$BASE") <(chk -v /tmp/sw/usr-local:/usr/local:ro "$IMG")
 ```
 
-It prints a `MOD` line for each file the patches change and an `EXTRA` line for each file they add:
+It prints a `MOD` line for each file the patch changes, an `EXTRA` line for each file the release adds, and a `NORECORD` line for each plugin's package metadata (the plugins are source in this repository, not wheels, so they have no `RECORD`). From `vpc-2026.12.13-2`:
 
 ```
+> EXTRA gdn_conv/__init__.py
+> EXTRA hc_candidate/__init__.py
+> EXTRA moe_candidate/__init__.py
+> EXTRA qsa_candidate/__init__.py
 > EXTRA vllm/v1/hisparse/cc_backend.py
 > EXTRA vllm/v1/hisparse/cc_graph.py
-> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/platforms/cuda.py
-> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/conf_compute_utils.py
-> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/core/block_pool.py
-> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/hisparse/runtime.py
-> MOD vllm-0.1.dev26393+gf247de72b.dist-info vllm/v1/worker/gpu/cudagraph_utils.py
+> MOD vllm-0.35.0rc1.dev892+g5a571ad7f.dist-info vllm/platforms/cuda.py
+> MOD vllm-0.35.0rc1.dev892+g5a571ad7f.dist-info vllm/v1/core/block_pool.py
+> MOD vllm-0.35.0rc1.dev892+g5a571ad7f.dist-info vllm/v1/hisparse/runtime.py
+> MOD vllm-0.35.0rc1.dev892+g5a571ad7f.dist-info vllm/v1/worker/gpu/cudagraph_utils.py
+> NORECORD gdn_conv-0.1.0.dist-info
+> NORECORD hc_candidate-0.1.0.dist-info
+> NORECORD moe_candidate-0.1.0.dist-info
+> NORECORD qsa_candidate-0.1.0.dist-info
 ```
 
-`build-software.sh` makes those files by applying the patches to the vLLM image's files, so the matching root hash already shows they are the vLLM files plus the patches. The patched files have no bytecode on the disk; the replica compiles them in memory at start.
+For `vpc-2026.12.06-1` and `vpc-2026.12.07-1` it prints the two `cc_*` `EXTRA` lines and five `MOD` lines under `vllm-0.1.dev26393+gf247de72b.dist-info`: the four above plus `vllm/v1/conf_compute_utils.py`.
+
+Both runs also print the same 621 `MISSING` lines for `nixl_cu13-1.5.2.dist-info` from the nightly image on: C++ headers its `RECORD` lists under `/usr/include/python3.14/nixl-cu13` that the vLLM image itself does not contain. They are the same on both sides, so `diff` shows none of them.
+
+The kernels in `/usr/local/lib/vpc-kernels` sit outside any Python package. The root hash covers them; compare them with `image/kernels/` directly:
+
+```sh
+diff -r ../src/image/kernels /tmp/sw/usr-local/lib/vpc-kernels && echo same
+```
+
+`build-software.sh` makes those files by applying the patches to the vLLM image's files and copying the rest from `image/`, so the matching root hash already shows they are the vLLM files plus the patches and the repository's own files. The patched files have no bytecode on the disk; the replica compiles them in memory at start.
 
 **Bytecode.** Compile each source again with the image's own interpreter and compare with its `.pyc`:
 

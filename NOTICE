@@ -8,7 +8,8 @@ its own license; LICENSE section 4 does not restrict it.
   Generated from attestation.proto of Confidential Containers Trustee
   (https://github.com/confidential-containers/trustee), Apache License 2.0.
 
-* image/vllm-cc-fixes.patch, image/vllm-hisparse-cc.patch
+* image/vllm-hisparse-cc.patch (and image/vllm-cc-fixes.patch in releases up to
+  vpc-2026.12.07-1)
   Changes to vLLM (https://github.com/vllm-project/vllm). Their context lines
   are vLLM's, Apache License 2.0.
 
