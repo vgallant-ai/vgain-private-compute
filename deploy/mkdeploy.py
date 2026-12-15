@@ -247,9 +247,11 @@ def trustee(image, release):
 DOMAIN = "api.private.vgallant.ai"
 LE_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory"
 LE_PROD = "https://acme-v02.api.letsencrypt.org/directory"
-# Google Trust Services, the fallback CA. Its EAB keys (one per broker, each
-# binds one account) come from the optional Secret vpc-broker-eab, keys
-# b0.json and b1.json: a secret, so not measured. Without them the brokers use
+# Google Trust Services, the CA the brokers ask first (VPC_ACME_ORDER
+# fallback-first); Let's Encrypt is the backup. Google is configured as the
+# "fallback" account because it needs an EAB key: one per broker, each binds
+# one account, from the optional Secret vpc-broker-eab (keys b0.json and
+# b1.json; a secret, so not measured). Without a usable key the brokers use
 # Let's Encrypt alone.
 GOOGLE_TEST = "https://dv.acme-v02.test-api.pki.goog/directory"
 GOOGLE_PROD = "https://dv.acme-v02.api.pki.goog/directory"
@@ -287,6 +289,7 @@ def brokers(image, release, accept, trustee_accept, slot_names, prod, revoke=Non
            {"name": "VPC_ACME_DIRECTORY", "value": LE_PROD if prod else LE_STAGING},
            {"name": "VPC_ACME_FALLBACK_DIRECTORY", "value": GOOGLE_PROD if prod else GOOGLE_TEST},
            {"name": "VPC_ACME_FALLBACK_EAB_DIR", "value": "/run/vpc/eab"},
+           {"name": "VPC_ACME_ORDER", "value": "fallback-first"},
            {"name": "VPC_ACME_EMAIL", "value": "security@vgallant.ai"},
            {"name": "VPC_VALKEY", "value": "valkey.vpc.svc.cluster.local:6379"},
            {"name": "VPC_VALKEY_PASSWORD_FILE", "value": "/run/vpc/valkey/password"},

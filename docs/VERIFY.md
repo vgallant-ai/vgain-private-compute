@@ -233,7 +233,8 @@ it.
 
 ## Step 7. Check the Certificate's Record in the Public Log (Optional)
 
-The certificates are obtained from Let's Encrypt by our certificate broker,
+The certificates are obtained from Google Trust Services (Let's Encrypt is
+the backup CA) by our certificate broker,
 which is itself an attested enclave. The broker records each certificate it
 obtains in a statement signed with a key that only exists inside it, and
 logs the statement in Sigstore's public Rekor log. This step finds your

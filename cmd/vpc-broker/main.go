@@ -79,6 +79,7 @@ type config struct {
 	Slots                        []string
 	Directory, Fallback, Email   string
 	FallbackEAB                  *issue.EAB
+	FallbackFirst                bool // VPC_ACME_ORDER=fallback-first: ask the fallback CA first
 	Valkey, ValkeyPassword       string
 	Trustee, TrusteeHTTPS, AA    string
 	Accepted, TrusteeAccepted    []trustee.Accepted
@@ -121,6 +122,13 @@ func load() (*config, error) {
 	}
 	if err := json.Unmarshal([]byte(os.Getenv("VPC_TRUSTEE_ACCEPT")), &c.TrusteeAccepted); err != nil || len(c.TrusteeAccepted) == 0 {
 		return nil, errors.New("VPC_TRUSTEE_ACCEPT must be a JSON list of accepted Trustee release measurements")
+	}
+	switch o := os.Getenv("VPC_ACME_ORDER"); o {
+	case "", "primary-first":
+	case "fallback-first":
+		c.FallbackFirst = true
+	default:
+		return nil, fmt.Errorf("VPC_ACME_ORDER %q: want primary-first or fallback-first", o)
 	}
 	if c.Revoke, err = parseRevoke(os.Getenv("VPC_REVOKE")); err != nil {
 		return nil, err
@@ -176,8 +184,9 @@ type broker struct {
 	mu        sync.Mutex
 	genesis   []byte // the statement, exact bytes (nil until signed)
 	genesisEv *evidence.Result
-	stage     string          // start-up progress, for /healthz
-	issued    map[string]bool // serials (hex) this broker obtained
+	stage     string            // start-up progress, for /healthz
+	issued    map[string]bool   // serials (hex) this broker obtained
+	ariDir    map[string]string // ARI certificate ID -> directory of the CA that issued it (this broker's only)
 	backoff   map[string]time.Duration
 	nextTry   map[string]time.Time
 	recs      []kept // signed records, oldest first (genesis first)
@@ -237,7 +246,7 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	b := &broker{cfg: cfg, log: log, issued: map[string]bool{}, backoff: map[string]time.Duration{},
+	b := &broker{cfg: cfg, log: log, issued: map[string]bool{}, ariDir: map[string]string{}, backoff: map[string]time.Duration{},
 		nextTry: map[string]time.Time{}, peerTPs: map[string][]string{}, status: map[string]slotStatus{},
 		revokes: map[string]revokeState{}}
 	for _, r := range cfg.Revoke {
@@ -356,6 +365,17 @@ func (b *broker) register(ctx context.Context) error {
 	}
 	b.allow()
 	return nil
+}
+
+// order is the order in which the CAs are asked for a certificate. The
+// accounts are registered primary first (the primary needs no EAB key, so it
+// is always there); with VPC_ACME_ORDER=fallback-first the fallback CA, when
+// its account registered, is asked first and the primary is the backup.
+func (b *broker) order() []*issue.Account {
+	if !b.cfg.FallbackFirst || len(b.accounts) < 2 {
+		return b.accounts
+	}
+	return []*issue.Account{b.accounts[1], b.accounts[0]}
 }
 
 func (b *broker) allow() {
@@ -571,7 +591,11 @@ func (b *broker) serveAPI(ctx context.Context) {
 		if b.clock != nil {
 			clock = b.clock.Last()
 		}
-		h := map[string]any{"broker": b.cfg.Name, "accounts": len(b.accounts), "release": b.cfg.Release, "clock": clock,
+		var order []string
+		for _, a := range b.order() {
+			order = append(order, a.Directory)
+		}
+		h := map[string]any{"broker": b.cfg.Name, "accounts": len(b.accounts), "issue_order": order, "release": b.cfg.Release, "clock": clock,
 			"stage": b.stage, "slots": st, "attested_peer_accounts": peers, "records": len(b.recs),
 			"records_push_error": b.pushErr}
 		if len(b.revokes) > 0 {
@@ -942,10 +966,13 @@ func (b *broker) tend(ctx context.Context, slot string) (string, error) {
 
 	var res *certificate.Resource
 	var acct *issue.Account
-	for i, a := range b.accounts {
+	b.mu.Lock()
+	replacesDir := b.ariDir[replaces]
+	b.mu.Unlock()
+	for _, a := range b.order() {
 		req := certificate.ObtainForCSRRequest{CSR: csr, Bundle: true}
-		if i == 0 {
-			req.ReplacesCertID = replaces
+		if replaces != "" && a.Directory == replacesDir {
+			req.ReplacesCertID = replaces // ARI: only the CA that issued it knows it
 		}
 		res, err = a.Client.Certificate.ObtainForCSR(ctx, req)
 		if err == nil {
@@ -963,6 +990,9 @@ func (b *broker) tend(ctx context.Context, slot string) (string, error) {
 	}
 	b.mu.Lock()
 	b.issued[leaf.SerialNumber.Text(16)] = true
+	if rid, err := api.MakeARICertID(leaf); err == nil {
+		b.ariDir[rid] = acct.Directory
+	}
 	b.mu.Unlock()
 	// The record first: a certificate without one is never served.
 	if err := b.recordIssuance(ctx, slot, acct, leaf, res, rep, why, replaces); err != nil {
@@ -1005,8 +1035,19 @@ func (b *broker) needs(ctx context.Context, caSigned bool, chain []*x509.Certifi
 	if ours {
 		rid, _ = api.MakeARICertID(leaf)
 	}
-	ri, err := b.accounts[0].Client.Certificate.GetRenewalInfo(ctx, leaf)
-	if err == nil {
+	// ARI from the CA that issued the certificate: the one recorded when this
+	// broker obtained it, otherwise the first CA that knows it.
+	b.mu.Lock()
+	dir := b.ariDir[rid]
+	b.mu.Unlock()
+	for _, a := range b.order() {
+		if dir != "" && a.Directory != dir {
+			continue
+		}
+		ri, err := a.Client.Certificate.GetRenewalInfo(ctx, leaf)
+		if err != nil {
+			continue
+		}
 		if t := ri.ShouldRenewAt(time.Now(), 0); t != nil {
 			return true, "ARI renewal window", rid
 		}

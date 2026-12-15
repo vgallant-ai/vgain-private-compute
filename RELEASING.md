@@ -71,11 +71,12 @@ may revoke.
 
 1. **Trustee.** The brokers check every quote with it.
 2. **Brokers.** Each creates fresh ACME accounts inside its enclave at start.
-   Google, the fallback CA, needs an unused EAB key per broker (`gcloud
+   Google, the CA the brokers ask first (Let's Encrypt is the backup), needs
+   an unused EAB key per broker (`gcloud
    publicca external-account-keys create --format=json`, saved as `b0.json`
    and `b1.json` in the Secret `vpc-broker-eab`): a key binds one account
    only. Without a key, or with a used one, the broker serves with Let's
-   Encrypt alone (`/healthz` shows one account).
+   Encrypt alone (`/healthz` shows one account and its `issue_order`).
 3. **CAA.** `vpc-caa -brokers <broker>:8443,… -mrconfigid <broker MRCONFIGID>`
    checks each broker's attestation and prints the CAA record set naming only
    its accounts; `-apply` writes it. Until then the brokers' new accounts
