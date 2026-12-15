@@ -11,8 +11,9 @@ package main
 //     the domain only.
 //  2. Under the issuance lock, every running slot is probed. A certificate
 //     a slot serves is never revoked.
-//  3. The broker's primary-CA account proves control of every name with
-//     TLS-ALPN-01 (RFC 8737) through the shared responder. The order is
+//  3. The broker's account at the CA that issued each certificate (named by
+//     its issuer; the primary CA's for one from neither) proves control of
+//     every name with TLS-ALPN-01 (RFC 8737) through the shared responder. The order is
 //     never finalized, so nothing is issued. An account that holds valid
 //     authorizations for all of a certificate's identifiers may revoke it
 //     (RFC 8555 §7.6).
@@ -285,16 +286,51 @@ func (b *broker) revokeRun(ctx context.Context, certs []*x509.Certificate) error
 	if len(todo) == 0 {
 		return nil
 	}
-	a := b.accounts[0]
-	core, err := api.New(&http.Client{Timeout: 60 * time.Second}, "vgain-private-compute-broker", a.Directory, a.URL, a.User.Key)
-	if err != nil {
-		return err
+	b.mu.Lock()
+	accts := slices.Clone(b.accounts)
+	b.mu.Unlock()
+	if len(accts) == 0 {
+		return errors.New("no ACME account registered yet")
 	}
-	res, err := revokeAt(ctx, core, b.alpn, todo)
-	for _, h := range slices.Sorted(maps.Keys(res)) {
-		b.setRevoke(h, res[h])
+	var errs []error
+	for _, g := range revokeGroups(todo, accts) {
+		core, err := api.New(&http.Client{Timeout: 60 * time.Second}, "vgain-private-compute-broker", g.acct.Directory, g.acct.URL, g.acct.User.Key)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		res, err := revokeAt(ctx, core, b.alpn, g.certs)
+		for _, h := range slices.Sorted(maps.Keys(res)) {
+			b.setRevoke(h, res[h])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", g.acct.Directory, err))
+		}
 	}
-	return err
+	return errors.Join(errs...)
+}
+
+type revokeGroup struct {
+	acct  *issue.Account
+	certs []*x509.Certificate
+}
+
+// revokeGroups sends each certificate to the CA that issued it: only that CA
+// can revoke it. One from neither CA goes to the primary, as before.
+func revokeGroups(certs []*x509.Certificate, accts []*issue.Account) []revokeGroup {
+	var gs []revokeGroup
+	for _, a := range accts {
+		var mine []*x509.Certificate
+		for _, c := range certs {
+			if ia := issuerAccount(c, accts); ia == a || (ia == nil && a == accts[0]) {
+				mine = append(mine, c)
+			}
+		}
+		if len(mine) > 0 {
+			gs = append(gs, revokeGroup{a, mine})
+		}
+	}
+	return gs
 }
 
 // revokeAt proves control of every name the certificates carry, revokes

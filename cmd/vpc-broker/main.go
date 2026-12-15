@@ -346,7 +346,9 @@ func (b *broker) register(ctx context.Context) error {
 		for try := 1; ; try++ {
 			a, err := issue.NewAccount(ctx, d.url, b.cfg.Email, d.eab, b.alpn, nil)
 			if err == nil {
+				b.mu.Lock()
 				b.accounts = append(b.accounts, a)
+				b.mu.Unlock()
 				b.log.Info("acme account registered in enclave", "directory", a.Directory, "account", a.URL, "jwk_thumbprint", a.Thumbprint)
 				break
 			}
@@ -376,6 +378,35 @@ func (b *broker) order() []*issue.Account {
 		return b.accounts
 	}
 	return []*issue.Account{b.accounts[1], b.accounts[0]}
+}
+
+// caOrg is the issuer organization of the certificates a directory's CA
+// issues (staging and test CAs included), or "" for an unknown CA.
+func caOrg(directory string) string {
+	switch {
+	case strings.Contains(directory, ".letsencrypt.org/"):
+		return "Let's Encrypt"
+	case strings.Contains(directory, ".pki.goog/"):
+		return "Google Trust Services"
+	}
+	return ""
+}
+
+// issuerAccount is the account at the CA that issued c, matched by c's
+// issuer organization, or nil when none of the accounts' CAs issued it.
+func issuerAccount(c *x509.Certificate, accts []*issue.Account) *issue.Account {
+	for _, a := range accts {
+		org := caOrg(a.Directory)
+		if org == "" {
+			continue
+		}
+		for _, o := range c.Issuer.Organization {
+			if strings.Contains(o, org) {
+				return a
+			}
+		}
+	}
+	return nil
 }
 
 func (b *broker) allow() {
@@ -1035,15 +1066,13 @@ func (b *broker) needs(ctx context.Context, caSigned bool, chain []*x509.Certifi
 	if ours {
 		rid, _ = api.MakeARICertID(leaf)
 	}
-	// ARI from the CA that issued the certificate: the one recorded when this
-	// broker obtained it, otherwise the first CA that knows it.
-	b.mu.Lock()
-	dir := b.ariDir[rid]
-	b.mu.Unlock()
-	for _, a := range b.order() {
-		if dir != "" && a.Directory != dir {
-			continue
-		}
+	// ARI from the CA that issued the certificate, named by its issuer; one
+	// from neither CA is asked of each in turn.
+	asks := b.order()
+	if a := issuerAccount(leaf, asks); a != nil {
+		asks = []*issue.Account{a}
+	}
+	for _, a := range asks {
 		ri, err := a.Client.Certificate.GetRenewalInfo(ctx, leaf)
 		if err != nil {
 			continue
