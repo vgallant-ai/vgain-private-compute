@@ -117,15 +117,17 @@ _RING_GB = float(os.environ.get("VLLM_HISPARSE_CC_RING_GB", "0"))
 
 class _Ring:
     def __init__(self, total_bytes: int, chunk_bytes: int) -> None:
-        import queue
-
         n = max(2, total_bytes // chunk_bytes)
         self.chunk = chunk_bytes
         self.slots = [host_alloc(chunk_bytes) for _ in range(n)]
         self.events: list = [None] * n
-        self.free = queue.Queue()
-        for k in range(n):
-            self.free.put(k)
+        # Last in, first out: hand back the chunk released most recently. Under
+        # CC a copy from pinned pages not used recently runs about 3x slower
+        # (24 MB: 2.3 ms when reusing up to 4 chunks, 7.1-7.6 ms when rotating
+        # over 8-80), so reusing the same few chunks keeps copies fast. Each
+        # chunk is still guarded by the event of the copy that last read it.
+        self.free = list(range(n))
+        self.cv = threading.Condition()
         logger.info("HiSparse CC: fixed copy ring %d x %d MiB = %.2f GiB pinned",
                     n, chunk_bytes >> 20, n * chunk_bytes / 2**30)
 
@@ -133,7 +135,10 @@ class _Ring:
         need = rows * width * dtype.itemsize
         if need > self.chunk:
             raise RuntimeError(f"ring chunk too small: {need} > {self.chunk}")
-        k = self.free.get()
+        with self.cv:
+            while not self.free:
+                self.cv.wait()
+            k = self.free.pop()
         ev = self.events[k]
         if ev is not None:
             ev.synchronize()  # the copy that last read this chunk has finished
@@ -144,7 +149,9 @@ class _Ring:
         if ev is None:
             ev = self.events[k] = torch.cuda.Event()
         ev.record()
-        self.free.put(k)
+        with self.cv:
+            self.free.append(k)
+            self.cv.notify()
 
 
 _RING = None
@@ -208,10 +215,18 @@ def _flat_rows(cache: torch.Tensor) -> torch.Tensor:
 # vLLM pins the serving process to 1 torch CPU thread, so the row gather from
 # the host pool was single-threaded. Gather on torch's own OpenMP threads
 # instead (see _par_select), read the row list back once per index group
-# instead of once per layer, and copy follower layers in a background thread so
-# the GPU keeps computing the leader layer meanwhile.
+# instead of once per layer. Follower layers can also be copied in a background
+# thread (VLLM_HISPARSE_CC_OVERLAP=1); with the reuse-first ring below that is
+# slower than copying them in line, so it is off by default.
 _THREADS = int(os.environ.get("VLLM_HISPARSE_CC_THREADS", "16"))
-_OVERLAP = os.environ.get("VLLM_HISPARSE_CC_OVERLAP", "1") == "1"
+_OVERLAP = os.environ.get("VLLM_HISPARSE_CC_OVERLAP", "0") == "1"
+# Fast path: when the scheduler reports that every request's context pages are
+# on the device, the residency kernel resolves every row to a device page and
+# the swap list is empty by construction, so the host read-back of the list is
+# skipped. VLLM_HISPARSE_CC_FASTPATH_CHECK=1 still reads the list and logs any
+# non-empty one under the flag (expected: none).
+_FASTPATH = os.environ.get("VLLM_HISPARSE_CC_FASTPATH", "1") == "1"
+_FASTPATH_CHECK = os.environ.get("VLLM_HISPARSE_CC_FASTPATH_CHECK", "0") == "1"
 _GROUP_PLAN = os.environ.get("VLLM_HISPARSE_CC_GROUP_PLAN", "1") == "1"
 _MIN_ROWS_PER_THREAD = 256
 _BG = ThreadPoolExecutor(1, thread_name_prefix="hscc-bg")
@@ -243,7 +258,8 @@ def _par_select(host: torch.Tensor, src: torch.Tensor, out: torch.Tensor) -> Non
 
 _TIME = {"sync_s": 0.0, "syncs": 0, "copy_cpu_s": 0.0}
 
-_STATS = {"compact_calls": 0, "compact_rows": 0, "plan_calls": 0, "plan_rows": 0}
+_STATS = {"compact_calls": 0, "compact_rows": 0, "plan_calls": 0, "plan_rows": 0,
+          "fast_skips": 0, "fast_checked": 0, "fast_violations": 0}
 
 
 def _count(kind: str, rows: int) -> None:
@@ -561,11 +577,31 @@ def _install_group_plan() -> None:
             )
             ops._check_not_capturing()
             shared = group.shared_topk
+            fast = _FASTPATH and device_handle.all_context_pages_on_device
+            if fast and not _FASTPATH_CHECK:
+                _STATS["fast_skips"] += 1
+                if _STATS["fast_skips"] == 1 or _STATS["fast_skips"] % 5000 == 0:
+                    logger.info("HiSparse CC fast path: %s", _STATS)
+                runtimes = [self]
+                if device_handle.prefetch_decode_group:
+                    runtimes.extend(group.followers)
+                for rt in runtimes:
+                    if rt._layer_ready_event is None:
+                        rt._layer_ready_event = torch.Event()
+                    rt._layer_ready_event.record(group.copy_stream)
+                    rt._swap_staged = True
+                return
             plan = ops.plan_compact(
                 shared.swap_host_physical_rows[shared_rows],
                 shared.swap_device_physical_rows[shared_rows],
                 shared.swap_counts[shared_rows],
             )
+            if fast:
+                _STATS["fast_checked"] += 1
+                if plan is not None:
+                    _STATS["fast_violations"] += 1
+                    logger.warning("HiSparse CC fast path: %d rows to copy under the flag",
+                                   plan["src"].numel())
             runtimes = [self]
             if device_handle.prefetch_decode_group:
                 runtimes.extend(group.followers)
@@ -599,4 +635,5 @@ def _install_group_plan() -> None:
     HiSparseRuntime._resolve_and_stage_group = _resolve_and_stage_group
     HiSparseRuntime.wait_for_staged_swap = wait_for_staged_swap
     _GROUP_INSTALLED = True
-    logger.info("HiSparse CC: group swap plan ON (threads %d, overlap %s)", _THREADS, _OVERLAP)
+    logger.info("HiSparse CC: group swap plan ON (threads %d, overlap %s, fast path %s, check %s)",
+                _THREADS, _OVERLAP, _FASTPATH, _FASTPATH_CHECK)
