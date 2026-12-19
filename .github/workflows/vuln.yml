@@ -1,0 +1,53 @@
+# Known-vulnerability scan. govulncheck reports the advisories in Go's
+# vulnerability database that this code can reach, in the Go toolchain and in
+# every module it uses. It runs on every push and pull request, and every
+# week, because a new advisory can name code that has not changed. The job
+# fails when a reachable vulnerability is found.
+#
+# This repository has two Go modules: the enclave programs (.) and the
+# release tools (tools). Each is scanned with the Go version of its go.mod.
+# Every action is pinned to a commit, and govulncheck to a version (checked
+# against Go's checksum database).
+#
+# GitHub turns off scheduled workflows in a repository with no activity for
+# 60 days; re-enable this one on the Actions page if that happens.
+
+name: vuln
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [".", "tools"]
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache: false
+
+      - name: govulncheck
+        working-directory: ${{ matrix.module }}
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
