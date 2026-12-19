@@ -1,0 +1,15 @@
+{
+ "release": "vpc-2026.12.19-1",
+ "kind": "replica",
+ "deploy": "deploy/out/vpc-2026.12.19-1-slots-prod",
+ "source_commit": "315a689ef2d1eb9ccc2e1784f02b67d9fb7437e2",
+ "td": {
+  "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
+  "mr_config_id": "9765cee8c59d9cede0746aad5e2912d724aa60b7f32309f7809647ff2ef48f28e7c05d46561926bb9e7db41c4cf755b4",
+  "rtmr_0": "c527ca68d255ce9c3182c3bffbac356f26d2fdabf7d907805c35001bc5f6d936f6112f7f718f73249ff33f074a289d1f",
+  "rtmr_1": "97fa8ac275f656b876de7c68709608bfe6ace60b58a3b8fb6e990c15bd8711ce8807ed86956f39b62afb9a9daee80227",
+  "rtmr_2": "48c95d5f54edaf33da2c8b9d172c16f245429567f7fc55a40d424c2e0068af957a4125821ffa6c348e102f49d32b515f",
+  "td_attributes": "0000001000000000",
+  "source": "from its dry run (19 Dec 2026), before deployment: MRCONFIGID is the SHA-384 of the committed initdata; MRTD and RTMR0-2 were read from a quote of the same image in the debug twin (19 Dec 2026), which runs the same TD size (184 GiB, 64 vCPUs), and equal those of release vpc-2026.12.15-1"
+ }
+}

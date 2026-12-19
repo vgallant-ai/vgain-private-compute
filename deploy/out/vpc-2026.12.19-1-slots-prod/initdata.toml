@@ -1,0 +1,8 @@
+# Kata initdata for VGAIN Private Compute replicas. genpolicy adds the agent
+# policy ("policy.rego"), which pins the image digest, command and every
+# environment value (signer key, model-disk root hashes, release). The hash of
+# this whole document is the enclave's MRCONFIGID.
+algorithm = "sha384"
+version = "0.1.0"
+
+[data]

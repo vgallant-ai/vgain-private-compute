@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.13-3"
-	nextRel    = "vpc-2026.12.15-1" // recorded with brokerRel before it is deployed
-	brokerRel  = "vpcb-2026.12.15-3"
+	replicaRel = "vpc-2026.12.15-1"
+	nextRel    = "vpc-2026.12.19-1" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.19-1"
 	trusteeRel = "vpct-2026.12.03-4"
 )
 
@@ -95,12 +95,12 @@ func TestCommittedReleases(t *testing.T) {
 	}
 
 	// From vpc-2026.12.06-1 the software is on its own dm-verity disk, which
-	// the manifest names with the base image it is built from. vpc-2026.12.15-1
-	// keeps vpc-2026.12.13-3's vLLM image but changes the code on the disk, so
-	// the base is the same and the disk is not.
+	// the manifest names with the base image it is built from. vpc-2026.12.19-1
+	// changes only the enclave programs in the image, so it names the same base
+	// and the same disk as vpc-2026.12.15-1.
 	np, _ := predicate(t, o, readRel(t, repo, nextRel))
 	if sw := np.Software; sw == nil || len(sw.VerityRoot) != 64 || sw.HashOffset%4096 != 0 ||
-		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") || sw.VerityRoot == p.Software.VerityRoot || sw.BaseImage != p.Software.BaseImage {
+		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") || *sw != *p.Software {
 		t.Fatalf("software disk %+v", np.Software)
 	}
 	if len(np.ModelDisks) != 1 || np.ModelDisks[0].Role != "main" {
