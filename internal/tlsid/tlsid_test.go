@@ -183,6 +183,11 @@ func TestPublicServerConfigTLS12(t *testing.T) {
 	if _, err := dial(&tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}); err == nil {
 		t.Fatal("TLS 1.1 accepted")
 	}
+	// TLS 1.1 would fail above for want of an AEAD suite even with a lower
+	// floor, so check the floor itself.
+	if c := id.PublicServerConfig(); c.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("PublicServerConfig MinVersion %x, want TLS 1.2", c.MinVersion)
+	}
 	// Enclave-to-enclave config stays TLS 1.3 only.
 	if c := id.ServerConfig(); c.MinVersion != tls.VersionTLS13 {
 		t.Fatal("ServerConfig no longer TLS 1.3 only")

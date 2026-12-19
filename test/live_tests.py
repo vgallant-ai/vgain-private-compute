@@ -300,7 +300,7 @@ def main():
         for key, sn in ((A, first), (B, second)):
             try:
                 code, text, think, err = ask(slots[sn], key, {})
-                step(f"effort {sn}: no setting thinks (xhigh default)", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
+                step(f"effort {sn}: no setting thinks (the default level, xhigh, is unit-tested)", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
                 code, text, think, err = ask(slots[sn], key, {"reasoning_effort": "none"})
                 step(f"effort {sn}: reasoning_effort none answers in content", code == 200 and bool(text.strip()) and not think,
                      f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
@@ -325,20 +325,29 @@ def main():
     # cors: browser clients (any origin, never credentials)
     if "cors" not in skip:
         for sn in names:
-            with client(slots[sn], 60) as c:
-                r = c.options("/v1/chat/completions", headers={"Origin": "https://app.example",
-                              "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization, content-type"})
+            try:
+                with client(slots[sn], 60) as c:
+                    r = c.options("/v1/chat/completions", headers={"Origin": "https://app.example",
+                                  "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization, content-type"})
                 h = r.headers
-                step(f"cors {sn}: preflight without a key", r.status_code == 204 and h.get("access-control-allow-origin") == "*"
+                step(f"cors {sn}: preflight without a key", r.status_code == 204 and h.get_list("access-control-allow-origin") == ["*"]
                      and "POST" in h.get("access-control-allow-methods", "") and "access-control-allow-credentials" not in h,
                      f"HTTP {r.status_code}, {dict((k, v) for k, v in h.items() if k.startswith('access-control'))}")
-        key = A
-        with client(slots[first], 120) as c:
-            r = c.post("/v1/chat/completions", headers={"Origin": "https://app.example", "Authorization": f"Bearer {key}"},
-                       json={"model": MODEL, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 8, "reasoning_effort": "none"})
-            exp = r.headers.get("access-control-expose-headers", "").lower()
-            step("cors: answer carries the origin and exposes the receipt", r.status_code == 200 and r.headers.get("access-control-allow-origin") == "*"
-                 and "air-receipt" in exp and "x-request-id" in exp, f"HTTP {r.status_code}, expose {exp!r}")
+            except Exception as e:
+                step(f"cors {sn}: preflight without a key", False, repr(e))
+        # A on its home; D sent to the slot that is not its home (the answer comes back through the forward)
+        for key, sn, what in ((A, first, "on its home"), (D, first, "forwarded to its home " + second)):
+            try:
+                with client(slots[sn], 120) as c:
+                    r = c.post("/v1/chat/completions", headers={"Origin": "https://app.example", "Authorization": f"Bearer {key}"},
+                               json={"model": MODEL, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 8, "reasoning_effort": "none"})
+                exp = r.headers.get("access-control-expose-headers", "").lower()
+                acao = r.headers.get_list("access-control-allow-origin")
+                step(f"cors: answer {what} has one origin and exposes its receipt", r.status_code == 200 and acao == ["*"]
+                     and "air-receipt" in exp and "x-request-id" in exp and bool(r.headers.get("air-receipt")),
+                     f"HTTP {r.status_code}, origin {acao}, receipt {bool(r.headers.get('air-receipt'))}, served by {r.headers.get('x-vpc-slot')}")
+            except Exception as e:
+                step(f"cors: answer {what} has one origin and exposes its receipt", False, repr(e))
 
     # tls12: platform TLS stacks that stop at 1.2 (desktop apps) still reach the attested key
     if "tls12" not in skip:
@@ -357,11 +366,20 @@ def main():
                      f"{v} {c}, same key {der == slots[sn]['der']}")
             except Exception as e:
                 step(f"tls12 {sn}: TLS 1.2 to the attested key", False, repr(e))
+            cbc = "ECDHE-ECDSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA"
             try:
-                hello(slots[sn]["ip"], ssl.TLSVersion.TLSv1_2, "ECDHE-ECDSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA")
+                ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).set_ciphers(cbc)
+            except ssl.SSLError as e:
+                step(f"tls12 {sn}: CBC refused", False, f"this client cannot offer CBC ({e}); the check proves nothing here")
+                continue
+            try:
+                hello(slots[sn]["ip"], ssl.TLSVersion.TLSv1_2, cbc)
                 step(f"tls12 {sn}: CBC refused", False, "handshake succeeded")
             except ssl.SSLError as e:
-                step(f"tls12 {sn}: CBC refused", True, e.reason or "")
+                # the server's handshake_failure alert, not a local error
+                step(f"tls12 {sn}: CBC refused", "ALERT_HANDSHAKE_FAILURE" in (e.reason or ""), e.reason or str(e))
+            except OSError as e:
+                step(f"tls12 {sn}: CBC refused", False, repr(e))
 
     # pages
     if "pages" not in skip:
