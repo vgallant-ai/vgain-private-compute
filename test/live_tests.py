@@ -22,8 +22,15 @@ Tests:
            expired and foreign-signed lists are refused
   salt     a client cache_salt is ignored (salt is per key)
   context  over 256K live context waits, then 429 with Retry-After
+  effort   no setting = xhigh (thinks); reasoning_effort none / model-card "off" answer
+           in content (plain + streamed); low thinks; unknown levels and
+           conflicting settings are refused with 400
+  cors     preflight answered without a key, no credentials; answers carry
+           Access-Control-Allow-Origin and expose the receipt headers
+  tls12    TLS 1.2 with ECDHE-ECDSA AES-GCM reaches the attested key;
+           TLS 1.2 CBC is refused (older versions: the Go unit test)
 """
-import argparse, base64, hashlib, json, os, secrets, ssl, subprocess, sys, tempfile, threading, time
+import argparse, base64, hashlib, json, os, secrets, socket, ssl, subprocess, sys, tempfile, threading, time
 
 import httpx
 import openai
@@ -263,6 +270,98 @@ def main():
         except Exception as e:
             step(f"sdk {sn}: streamed chat.completions", False, repr(e))
     step("sdk: D served on its home " + second, chat(slots[second], D, "ok")[0] == second)
+
+    # effort: what the request chooses reaches the model; the default is xhigh
+    def ask(slot, key, body, stream=False):
+        body = {"model": MODEL, "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
+                "max_tokens": 96, "temperature": 0, **body}
+        with client(slot, 300) as c:
+            if not stream:
+                r = c.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+                if r.status_code != 200:
+                    return r.status_code, "", "", r.text[:160]
+                m = r.json()["choices"][0]["message"]
+                return 200, m.get("content") or "", m.get("reasoning") or m.get("reasoning_content") or "", ""
+            text, think = "", ""
+            with c.stream("POST", "/v1/chat/completions", json={**body, "stream": True},
+                          headers={"Authorization": f"Bearer {key}"}) as r:
+                if r.status_code != 200:
+                    return r.status_code, "", "", r.read()[:160]
+                for line in r.iter_lines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    for ch in json.loads(line[6:]).get("choices") or []:
+                        d = ch.get("delta") or {}
+                        text += d.get("content") or ""
+                        think += d.get("reasoning") or d.get("reasoning_content") or ""
+            return 200, text, think, ""
+
+    if "effort" not in skip:
+        for key, sn in ((A, first), (B, second)):
+            try:
+                code, text, think, err = ask(slots[sn], key, {})
+                step(f"effort {sn}: no setting thinks (xhigh default)", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
+                code, text, think, err = ask(slots[sn], key, {"reasoning_effort": "none"})
+                step(f"effort {sn}: reasoning_effort none answers in content", code == 200 and bool(text.strip()) and not think,
+                     f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
+            except Exception as e:
+                step(f"effort {sn}", False, repr(e))
+        try:
+            code, text, think, err = ask(slots[first], A, {"chat_template_kwargs": {"reasoning_effort": "off"}}, stream=True)
+            step("effort: model-card off, streamed, answers in content", code == 200 and bool(text.strip()) and not think,
+                 f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
+            code, text, think, err = ask(slots[first], A, {"chat_template_kwargs": {"enable_thinking": False}}, stream=True)
+            step("effort: enable_thinking false, streamed, answers in content", code == 200 and bool(text.strip()) and not think,
+                 f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
+            code, text, think, err = ask(slots[first], A, {"reasoning_effort": "low"})
+            step("effort: reasoning_effort low thinks", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
+            code = ask(slots[first], A, {"reasoning_effort": "bogus"})[0]
+            step("effort: unknown level refused", code == 400, f"HTTP {code}")
+            code = ask(slots[first], A, {"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": False}})[0]
+            step("effort: thinking off with a level refused", code == 400, f"HTTP {code}")
+        except Exception as e:
+            step("effort", False, repr(e))
+
+    # cors: browser clients (any origin, never credentials)
+    if "cors" not in skip:
+        for sn in names:
+            with client(slots[sn], 60) as c:
+                r = c.options("/v1/chat/completions", headers={"Origin": "https://app.example",
+                              "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization, content-type"})
+                h = r.headers
+                step(f"cors {sn}: preflight without a key", r.status_code == 204 and h.get("access-control-allow-origin") == "*"
+                     and "POST" in h.get("access-control-allow-methods", "") and "access-control-allow-credentials" not in h,
+                     f"HTTP {r.status_code}, {dict((k, v) for k, v in h.items() if k.startswith('access-control'))}")
+        key = A
+        with client(slots[first], 120) as c:
+            r = c.post("/v1/chat/completions", headers={"Origin": "https://app.example", "Authorization": f"Bearer {key}"},
+                       json={"model": MODEL, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 8, "reasoning_effort": "none"})
+            exp = r.headers.get("access-control-expose-headers", "").lower()
+            step("cors: answer carries the origin and exposes the receipt", r.status_code == 200 and r.headers.get("access-control-allow-origin") == "*"
+                 and "air-receipt" in exp and "x-request-id" in exp, f"HTTP {r.status_code}, expose {exp!r}")
+
+    # tls12: platform TLS stacks that stop at 1.2 (desktop apps) still reach the attested key
+    if "tls12" not in skip:
+        def hello(ip, maxv, ciphers=None):
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            ctx.maximum_version = maxv
+            if ciphers:
+                ctx.set_ciphers(ciphers)
+            with socket.create_connection((ip, PORT), timeout=10) as raw, ctx.wrap_socket(raw, server_hostname=DOMAIN) as t:
+                return t.version(), t.cipher()[0], t.getpeercert(binary_form=True)
+        for sn in names:
+            try:
+                v, c, der = hello(slots[sn]["ip"], ssl.TLSVersion.TLSv1_2)
+                step(f"tls12 {sn}: TLS 1.2 to the attested key", v == "TLSv1.2" and ("GCM" in c or "CHACHA20" in c) and der == slots[sn]["der"],
+                     f"{v} {c}, same key {der == slots[sn]['der']}")
+            except Exception as e:
+                step(f"tls12 {sn}: TLS 1.2 to the attested key", False, repr(e))
+            try:
+                hello(slots[sn]["ip"], ssl.TLSVersion.TLSv1_2, "ECDHE-ECDSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA")
+                step(f"tls12 {sn}: CBC refused", False, "handshake succeeded")
+            except ssl.SSLError as e:
+                step(f"tls12 {sn}: CBC refused", True, e.reason or "")
 
     # pages
     if "pages" not in skip:
