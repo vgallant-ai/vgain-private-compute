@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func TestNormalizeDropsEngineInternalsAndCapsOutput(t *testing.T) {
 	in := `{"model":"qwen3.8-flash","messages":[{"role":"user","content":"hi"}],
 	        "prompt_logprobs":5,"cache_salt":"steal","kv_transfer_params":{},"priority":-100,
 	        "max_tokens":999999,"temperature":0.2,"stream":true,"stream_options":{"include_usage":false}}`
-	n, err := normalize([]byte(in), "qwen3.8-flash", nil, 32768, 1500)
+	n, err := normalize([]byte(in), "qwen3.8-flash", nil, 32768, 1500, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,11 +44,11 @@ func TestNormalizeDropsEngineInternalsAndCapsOutput(t *testing.T) {
 }
 
 func TestNormalizeDefaultsMaxTokensAndKeepsSmaller(t *testing.T) {
-	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}]}`), "m", nil, 32768, 1500)
+	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}]}`), "m", nil, 32768, 1500, "")
 	if err != nil || n.maxTokens != 32768 {
 		t.Fatalf("default max_tokens: %v %v", n, err)
 	}
-	n, err = normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"max_completion_tokens":100}`), "m", nil, 32768, 1500)
+	n, err = normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"max_completion_tokens":100}`), "m", nil, 32768, 1500, "")
 	if err != nil || n.maxTokens != 100 {
 		t.Fatalf("smaller value should win: %+v %v", n, err)
 	}
@@ -69,7 +70,7 @@ func TestNormalizeRejects(t *testing.T) {
 		`not json`: 400,
 	}
 	for in, want := range cases {
-		_, err := normalize([]byte(in), "m", nil, 100, 1500)
+		_, err := normalize([]byte(in), "m", nil, 100, 1500, "")
 		if err == nil || err.status != want {
 			t.Errorf("%s: got %v, want %d", in, err, want)
 		}
@@ -77,7 +78,7 @@ func TestNormalizeRejects(t *testing.T) {
 }
 
 func TestChatTemplateKwargsOnlyThinkingSwitch(t *testing.T) {
-	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"chat_template_kwargs":{"enable_thinking":false,"evil":"{{ x }}"}}`), "m", nil, 100, 1500)
+	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"chat_template_kwargs":{"enable_thinking":false,"evil":"{{ x }}"}}`), "m", nil, 100, 1500, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestPublicModelHidesEngineName(t *testing.T) {
 }
 
 func TestNormalizeAlwaysStreamsUpstream(t *testing.T) {
-	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"stream_options":{"include_usage":true}}`), "m", nil, 100, 1500)
+	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"stream_options":{"include_usage":true}}`), "m", nil, 100, 1500, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestAssembleTextKeepsEmptyStringContent(t *testing.T) {
 func TestClientCacheSaltDroppedAndAliases(t *testing.T) {
 	aliases := map[string]bool{"qwen/qwen4-35b-a3b": true, "Qwen/Qwen4-35B-A3B": true}
 	for _, model := range []string{"qwen4-35b-a3b", "qwen/qwen4-35b-a3b", "Qwen/Qwen4-35B-A3B"} {
-		n, err := normalize([]byte(`{"model":"`+model+`","messages":[{"role":"user","content":"x"}],"cache_salt":"victim-salt"}`), "qwen4-35b-a3b", aliases, 100, 1500)
+		n, err := normalize([]byte(`{"model":"`+model+`","messages":[{"role":"user","content":"x"}],"cache_salt":"victim-salt"}`), "qwen4-35b-a3b", aliases, 100, 1500, "")
 		if err != nil {
 			t.Fatalf("%s: %v", model, err)
 		}
@@ -195,7 +196,109 @@ func TestClientCacheSaltDroppedAndAliases(t *testing.T) {
 			t.Fatalf("%s: engine model %v", model, m["model"])
 		}
 	}
-	if _, err := normalize([]byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"x"}]}`), "qwen4-35b-a3b", aliases, 100, 1500); err == nil || err.code != "model_not_found" || err.status != 404 {
+	if _, err := normalize([]byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"x"}]}`), "qwen4-35b-a3b", aliases, 100, 1500, ""); err == nil || err.code != "model_not_found" || err.status != 404 {
 		t.Fatalf("unknown model: %+v", err)
+	}
+}
+
+func TestReasoningEffort(t *testing.T) {
+	const pre = `{"model":"m","messages":[{"role":"user","content":"x"}]`
+	cases := []struct {
+		extra    string
+		want     string // reasoning_effort upstream; "" = request refused
+		preserve any
+	}{
+		{``, "xhigh", nil}, // default
+		{`,"reasoning_effort":"high"`, "high", nil},
+		{`,"reasoning_effort":"low"`, "low", nil},
+		{`,"reasoning_effort":"none"`, "off", nil},
+		{`,"reasoning_effort":"off"`, "off", nil},
+		{`,"reasoning_effort":"medium"`, "high", nil},
+		{`,"reasoning_effort":"minimal"`, "low", nil},
+		{`,"reasoning_effort":"max"`, "xhigh", nil},
+		{`,"reasoning_effort":null`, "xhigh", nil},
+		{`,"chat_template_kwargs":{"reasoning_effort":"low"}`, "low", nil},
+		{`,"chat_template_kwargs":{"reasoning_effort":"off","preserve_thinking":true}`, "off", true},
+		// the thinking-off switch: no xhigh default next to it
+		{`,"chat_template_kwargs":{"enable_thinking":false}`, "off", nil},
+		{`,"chat_template_kwargs":{"enable_thinking":true}`, "xhigh", nil},
+		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"`, "off", nil},
+		{`,"chat_template_kwargs":{"enable_thinking":true},"reasoning_effort":"low"`, "low", nil},
+		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"low"}`, "low", nil},
+		{`,"chat_template_kwargs":{"evil":"{{ x }}"}`, "xhigh", nil},
+		// refused: unknown level, conflicts, wrong types
+		{`,"reasoning_effort":"ultra"`, "", nil},
+		{`,"reasoning_effort":3`, "", nil},
+		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"high"`, "", nil},
+		{`,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"off"}`, "", nil},
+		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"high"}`, "", nil},
+		{`,"chat_template_kwargs":{"preserve_thinking":"yes"}`, "", nil},
+		{`,"chat_template_kwargs":[]`, "", nil},
+	}
+	for _, c := range cases {
+		n, err := normalize([]byte(pre+c.extra+`}`), "m", nil, 100, 1500, "xhigh")
+		if c.want == "" {
+			if err == nil || err.status != 400 {
+				t.Errorf("%s: accepted, want 400", c.extra)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.extra, err)
+			continue
+		}
+		m := decode(t, n.body)
+		if _, ok := m["reasoning_effort"]; ok {
+			t.Errorf("%s: top-level reasoning_effort sent upstream", c.extra)
+		}
+		kw := m["chat_template_kwargs"].(map[string]any)
+		if kw["reasoning_effort"] != c.want || kw["preserve_thinking"] != c.preserve {
+			t.Errorf("%s: chat_template_kwargs = %v, want effort %s", c.extra, kw, c.want)
+		}
+		if _, ok := kw["enable_thinking"]; ok {
+			t.Errorf("%s: enable_thinking sent upstream", c.extra)
+		}
+		allowedKw := map[string]bool{"reasoning_effort": true, "preserve_thinking": true}
+		for k := range kw {
+			if !allowedKw[k] {
+				t.Errorf("%s: %s passed", c.extra, k)
+			}
+		}
+	}
+}
+
+// With no Effort configured the filter behaves as before Qwen4: the top-level
+// field passes as sent, and chat_template_kwargs keeps only enable_thinking.
+func TestNoEffortKeepsOldBehaviour(t *testing.T) {
+	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"high","enable_thinking":true}}`), "m", nil, 100, 1500, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decode(t, n.body)
+	if m["reasoning_effort"] != "low" {
+		t.Errorf("reasoning_effort = %v", m["reasoning_effort"])
+	}
+	if kw := m["chat_template_kwargs"].(map[string]any); len(kw) != 1 || kw["enable_thinking"] != true {
+		t.Errorf("chat_template_kwargs = %v", kw)
+	}
+}
+
+func TestEffortDefaultOffWithThinkingOn(t *testing.T) {
+	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"chat_template_kwargs":{"enable_thinking":true}}`), "m", nil, 100, 1500, "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kw := decode(t, n.body)["chat_template_kwargs"].(map[string]any); kw["reasoning_effort"] != "high" {
+		t.Errorf("chat_template_kwargs = %v", kw)
+	}
+	if EffortLevel("medium") != "high" || EffortLevel("bogus") != "" {
+		t.Error("EffortLevel")
+	}
+}
+
+func TestEffortErrorEchoesClientValue(t *testing.T) {
+	_, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"minimal","chat_template_kwargs":{"enable_thinking":false}}`), "m", nil, 100, 1500, "xhigh")
+	if err == nil || !strings.Contains(err.msg, `"minimal"`) {
+		t.Fatalf("error %v", err)
 	}
 }

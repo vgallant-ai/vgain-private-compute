@@ -66,6 +66,9 @@ const (
 	keylistKey  = "vpc:keylist"
 	usageStream = "vpc:usage"
 	publicModel = "qwen4-35b-a3b"
+	// defaultEffort is the reasoning effort a request gets when it picks
+	// none (the model's own default is high).
+	defaultEffort = "xhigh"
 )
 
 type config struct {
@@ -259,6 +262,10 @@ func main() {
 			"keylist_signer_sha256": hex.EncodeToString(pubHash[:]),
 		},
 	}
+	if proxy.EffortLevel(defaultEffort) == "" {
+		log.Error("bad default reasoning effort", "effort", defaultEffort)
+		os.Exit(1)
+	}
 	s.px = &proxy.Proxy{
 		Eng:  &upstream.Engine{BaseURL: cfg.Engine, HC: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 256, IdleConnTimeout: 90 * time.Second}}},
 		Lim:  limits.New(rdb),
@@ -269,6 +276,7 @@ func main() {
 		ModelCreated: cfg.ModelCreated,
 		MaxBody:      32 << 20,
 		Budget:       262144, MaxOutput: 32768, QueueWait: 60 * time.Second, ImageTokens: 1500,
+		Effort:  proxy.EffortLevel(defaultEffort),
 		GPUWait: 5 * time.Minute, HopGPUWait: 60 * time.Second,
 		Log: log,
 	}
@@ -289,7 +297,7 @@ func main() {
 	go s.initForwarder(ctx)
 
 	srv := &http.Server{
-		Addr: cfg.Listen, Handler: s.routes(), TLSConfig: id.ServerConfig(),
+		Addr: cfg.Listen, Handler: s.routes(), TLSConfig: id.PublicServerConfig(),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
@@ -623,9 +631,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("OPTIONS /v1/attestation", s.attestation)
 	mux.HandleFunc("GET /v1/air/attestation", s.airAttestation)
 	mux.HandleFunc("OPTIONS /v1/air/attestation", s.airAttestation)
-	mux.HandleFunc("GET /v1/models", s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Models(w, r) }))
-	mux.HandleFunc("GET /v1/models/{model...}", s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Model(w, r) }))
-	mux.HandleFunc("POST /v1/chat/completions", s.auth(s.chat))
+	mux.Handle("GET /v1/models", apiCORS(s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Models(w, r) })))
+	mux.Handle("GET /v1/models/{model...}", apiCORS(s.auth(func(w http.ResponseWriter, r *http.Request, _ proxy.Caller) { s.px.Model(w, r) })))
+	mux.Handle("POST /v1/chat/completions", apiCORS(s.auth(s.chat)))
+	mux.HandleFunc("OPTIONS /v1/models", preflight)
+	mux.HandleFunc("OPTIONS /v1/models/{model...}", preflight)
+	mux.HandleFunc("OPTIONS /v1/chat/completions", preflight)
 	mux.HandleFunc("POST /v1/internal/keylist", s.postKeylist)
 	mux.HandleFunc("GET /v1/internal/csr", s.getCSR)
 	mux.HandleFunc("PUT /v1/internal/cert", s.putCert)
@@ -633,6 +644,38 @@ func (s *server) routes() http.Handler {
 		httpx.Error(w, 404, "invalid_request_error", "not_found", "Not found.")
 	})
 	return secure(mux)
+}
+
+// CORS for the OpenAI-compatible API (Fetch standard), so browser-based
+// clients can call it. Any origin may: the API authenticates by a bearer
+// key the client sends itself, never by cookies, so a foreign page gains
+// nothing it does not already hold (credentials are never allowed). This
+// matches other OpenAI-compatible APIs. The answer headers a client needs
+// (request id, slot, AIR receipts, retry hints) are exposed.
+const corsExpose = "x-request-id, X-Vpc-Slot, AIR-Receipt, AIR-Receipt-Id, AIR-Receipt-PQ, Retry-After, retry-after-ms"
+
+// apiCORS marks every answer of an API route readable cross-origin,
+// error answers (401, 429 …) included, so a browser client sees the error.
+func apiCORS(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Expose-Headers", corsExpose)
+		h.ServeHTTP(w, r)
+	})
+}
+
+// preflight answers a CORS preflight for an API route without a key (a
+// browser never sends credentials on a preflight). "*" in Allow-Headers
+// does not cover Authorization, so it is named, and so are the headers
+// this API's clients send, for browsers without the wildcard (Safari
+// before 16.4). Max-Age 7200 s is the longest Chromium honours.
+func preflight(w http.ResponseWriter, r *http.Request) {
+	hd := w.Header()
+	hd.Set("Access-Control-Allow-Origin", "*")
+	hd.Set("Access-Control-Allow-Methods", "GET, POST")
+	hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, AIR-Attestation, *")
+	hd.Set("Access-Control-Max-Age", "7200")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // secure adds the headers every answer carries.

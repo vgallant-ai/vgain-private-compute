@@ -87,7 +87,10 @@ type Proxy struct {
 	GPUWait      time.Duration // how long a request waits in the GPU line, counted from arrival (5 min)
 	HopGPUWait   time.Duration // the same for a request a peer passed on (60 s): the peer then serves it with the time left
 	ImageTokens  int           // prompt estimate per image until the engine reports
-	Log          *slog.Logger
+	// Effort is the reasoning effort a request gets when it chooses none
+	// (xhigh, high, low or off); "" passes only the thinking switch.
+	Effort string
+	Log    *slog.Logger
 	// Receipts signs an AIR receipt for every completed answer; nil = none.
 	Receipts atomic.Pointer[Receipts]
 }
@@ -226,7 +229,7 @@ func (p *Proxy) ChatCompletions(w http.ResponseWriter, r *http.Request, c Caller
 			"The AIR-Attestation header must be \"include\" (to get the attestation document with the answer) or absent.")
 		return
 	}
-	n, rerr := normalize(raw, p.PublicModel, p.Aliases, p.MaxOutput, p.ImageTokens)
+	n, rerr := normalize(raw, p.PublicModel, p.Aliases, p.MaxOutput, p.ImageTokens, p.Effort)
 	if rerr != nil {
 		row.Status, row.Reason = rerr.status, "invalid_request"
 		finish()

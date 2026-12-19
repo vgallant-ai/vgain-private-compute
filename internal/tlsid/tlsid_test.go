@@ -135,3 +135,56 @@ func TestRoots(t *testing.T) {
 		t.Fatalf("public roots: %d, want 8", n)
 	}
 }
+
+func TestPublicServerConfigTLS12(t *testing.T) {
+	id, err := New([]string{"api.private.vgallant.ai"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", id.PublicServerConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*tls.Conn).Handshake()
+			c.Close()
+		}
+	}()
+	dial := func(c *tls.Config) (tls.ConnectionState, error) {
+		c.InsecureSkipVerify = true
+		conn, err := tls.Dial("tcp", ln.Addr().String(), c)
+		if err != nil {
+			return tls.ConnectionState{}, err
+		}
+		defer conn.Close()
+		return conn.ConnectionState(), nil
+	}
+	// TLS 1.3 clients are unchanged: hybrid post-quantum group first.
+	if st, err := dial(&tls.Config{}); err != nil || st.Version != tls.VersionTLS13 || st.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("TLS 1.3: %v version %x curve %v", err, st.Version, st.CurveID)
+	}
+	// A TLS 1.2-only client with an AEAD suite and P-256 only connects.
+	st, err := dial(&tls.Config{MaxVersion: tls.VersionTLS12, CurvePreferences: []tls.CurveID{tls.CurveP256},
+		CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384}})
+	if err != nil || st.Version != tls.VersionTLS12 || st.CipherSuite != tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 {
+		t.Fatalf("TLS 1.2 AEAD: %v version %x suite %x", err, st.Version, st.CipherSuite)
+	}
+	// CBC suites and TLS 1.1 are refused.
+	if _, err := dial(&tls.Config{MaxVersion: tls.VersionTLS12,
+		CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA}}); err == nil {
+		t.Fatal("TLS 1.2 CBC suite accepted")
+	}
+	if _, err := dial(&tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}); err == nil {
+		t.Fatal("TLS 1.1 accepted")
+	}
+	// Enclave-to-enclave config stays TLS 1.3 only.
+	if c := id.ServerConfig(); c.MinVersion != tls.VersionTLS13 {
+		t.Fatal("ServerConfig no longer TLS 1.3 only")
+	}
+}

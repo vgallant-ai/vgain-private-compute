@@ -8,7 +8,11 @@
 //   - A chain is installed only if it leads to one of the pinned public CA
 //     roots (Roots) for every name: the install route is reachable from the
 //     internet, so the chain itself must prove it came from a public CA.
-//   - TLS 1.3 only, X25519MLKEM768 preferred and X25519 as fallback.
+//   - Enclave-to-enclave TLS (ServerConfig, PinnedClientConfig) is TLS 1.3
+//     only, X25519MLKEM768 preferred and X25519 as fallback.
+//   - The public API listener (PublicServerConfig) also accepts TLS 1.2 for
+//     clients whose platform TLS stops there, limited to forward-secret AEAD
+//     suites (RFC 9325). TLS 1.3 clients get the same settings as above.
 package tlsid
 
 import (
@@ -28,6 +32,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"slices"
 )
 
 // The CA roots a served chain may lead to, baked into the measured image.
@@ -217,6 +223,37 @@ func (id *Identity) ServerConfig() *tls.Config {
 			return id.cur.Load(), nil
 		},
 	}
+}
+
+// PublicServerConfig is ServerConfig for the public API listener, which
+// also accepts TLS 1.2: desktop apps built on the operating system's TLS
+// (Secure Transport on macOS, SChannel on older Windows) cannot speak TLS
+// 1.3. TLS 1.2 is limited to the RFC 9325 (BCP 195) recommendations: ECDHE
+// key exchange with AEAD ciphers only (no CBC, no RSA key exchange), which
+// is also Mozilla's "intermediate" profile for an ECDSA key. Go offers the
+// extended master secret (RFC 7627) and every current client takes it, but
+// Go cannot require it outside FIPS 140 mode; nothing here relies on it
+// (no exported keying material: attestation binds the key, not the
+// session), and Go has no renegotiation server side. P-256 joins the
+// classical groups because some TLS 1.2 stacks offer no X25519. TLS 1.3
+// clients still get X25519MLKEM768 first; a TLS 1.2 connection has no
+// post-quantum key exchange (TLS 1.2 cannot carry the hybrid group).
+func (id *Identity) PublicServerConfig() *tls.Config {
+	c := id.ServerConfig()
+	c.MinVersion = tls.VersionTLS12
+	// Curves, then P-256 for TLS 1.2 clients without X25519.
+	c.CurvePreferences = append(slices.Clone(Curves), tls.CurveP256)
+	c.CipherSuites = slices.Clone(tls12Suites)
+	return c
+}
+
+// tls12Suites are the only TLS 1.2 suites PublicServerConfig accepts (the
+// key is ECDSA P-256, so only the ECDHE-ECDSA ones can be chosen). TLS 1.3
+// suites are not configurable in Go and are all AEAD.
+var tls12Suites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
 }
 
 // PinnedClientConfig accepts exactly one server key (by SPKI SHA-256), for

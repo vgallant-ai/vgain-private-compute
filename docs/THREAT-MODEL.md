@@ -43,6 +43,18 @@ another replica is passed home over TLS, and only after the home enclave's
 attestation was checked against the sending enclave's own measurements. A
 subscription without a home is served where it lands.
 
+Enclaves call each other (replica to replica, to the brokers and to the
+Trustee) with TLS 1.3 only, with the hybrid post-quantum group
+X25519MLKEM768 first, and the brokers and the Trustee accept nothing older.
+The replica's public port also accepts TLS 1.2 for clients whose
+platform TLS stops there, such as desktop apps built on the operating
+system's TLS library. TLS 1.2 is limited to forward-secret ECDHE key
+exchange with AEAD ciphers (RFC 9325), and such a connection has no
+post-quantum key exchange. Either way the connection ends inside the
+enclave, at the key that attestation binds. The API allows cross-origin
+calls from any web page, because it authenticates by the bearer key the
+caller sends and never by cookies.
+
 ## What the Operator Controls, and What That Allows
 
 | We control | So we could | What limits it |

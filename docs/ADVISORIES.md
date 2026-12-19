@@ -40,7 +40,7 @@ Three sources have no feed the monitor can read, so they are checked by hand. Ch
    ```
    A fix can land under another PR number than the one the advisory names. If the named PR is not on main, search main's log for the fix by its title.
 2. **Is the code reachable here?** Facts that usually decide it:
-   - Of vLLM's API, the terminator `vpc-term` exposes only `GET /v1/models` and `POST /v1/chat/completions`, besides its own attestation and key routes. The request body passes an allowlist, and `chat_template_kwargs` may carry only `enable_thinking`.
+   - Of vLLM's API, the terminator `vpc-term` exposes only `GET /v1/models`, `GET /v1/models/{model}` and `POST /v1/chat/completions` (and their CORS preflights, answered by `vpc-term` itself), besides its own attestation and key routes. The request body passes an allowlist. `vpc-term` rebuilds `chat_template_kwargs` itself: the engine gets only one `reasoning_effort` level (`xhigh`, `high`, `low` or `off`) and, if the client set it, `preserve_thinking`.
    - vLLM listens on localhost inside the enclave.
    - Every image is pinned by digest, and we build each one.
    - The agent policy refuses exec and log streaming.
