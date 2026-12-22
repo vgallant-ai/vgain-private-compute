@@ -348,8 +348,8 @@ def main():
             with client(slots[first], 300) as c:
                 r = c.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {A}"})
             calls = (r.json()["choices"][0]["message"].get("tool_calls") or []) if r.status_code == 200 else []
-            args = json.loads(calls[0]["function"]["arguments"]) if calls else {}
-            step("features: function call made", bool(calls) and calls[0]["function"]["name"] == "get_weather" and "kuala" in str(args.get("city", "")).lower(),
+            call_args = json.loads(calls[0]["function"]["arguments"]) if calls else {}
+            step("features: function call made", bool(calls) and calls[0]["function"]["name"] == "get_weather" and "kuala" in str(call_args.get("city", "")).lower(),
                  f"HTTP {r.status_code}, {calls[:1]!r}"[:200])
             code, _, _, err = ask(slots[first], A, {"tools": tools, "tool_choice": "required"})
             step("features: forced tool choice refused", code == 400, f"HTTP {code} {err}")
