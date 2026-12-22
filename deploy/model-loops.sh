@@ -12,7 +12,7 @@
 #   /dev/loop65  sw     /srv/vpc/software/vpc-2026.12.15-1.img  (HiSparse CC copy path, from vpc-2026.12.15-1)
 #   /dev/loop66  draft  /srv/vpc/models/mgdraft.mpk  (Muse Glimmer 1.5 DFlash drafter, from vpc-2026.12.21-1)
 #   /dev/loop67  main   /srv/vpc/models/mgmain.mpk   (Muse Glimmer 1.5, from vpc-2026.12.21-1)
-#   /dev/loop68  sw     /srv/vpc/software/vpc-2026.12.21-1.img  (unpatched vLLM nightly + mg_kern, from vpc-2026.12.21-1)
+#   /dev/loop68  sw     /srv/vpc/software/vpc-2026.12.21-1.img  (unpatched vLLM nightly + kernels, plugins, from vpc-2026.12.21-1)
 # Loops 60 to 65 hold the Qwen disks of earlier releases, so a slot can
 # still roll back to one of them.
 set -euo pipefail

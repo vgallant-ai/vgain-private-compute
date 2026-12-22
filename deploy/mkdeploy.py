@@ -24,8 +24,8 @@ NS = "vpc"
 NODE = os.environ.get("VPC_NODE", "")
 DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name)
     # The software disk (image/build-software.sh): the vLLM image's /usr/local
-    # with the reviewed patches, mounted at /usr/local. Named after its release.
-    "sw": ("/dev/loop65", 24696287232, "807f52cb516a844072d9ed7855e26b5ec42994585471edcefe6e4fabf9b8affd", 24503332864, "vpc-sw-20261215-1"),
+    # with the kernels and plugins, mounted at /usr/local. Named after its release.
+    "sw": ("/dev/loop68", 23962279936, "1e2eb10377a85da5bdd27b0fc9af2dcba0397c120b762f97a2bea7e62daecd05", 23775059968, "vpc-sw-20261221-1"),
     # Modelwrap v0.3.0. meta-models/Muse-Glimmer-1.5-30B-NVFP4 and its DFlash
     # drafter. Each volume is named after its model, so the previous release's
     # disks stay attached while the slots roll over one at a time.
