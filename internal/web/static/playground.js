@@ -89,9 +89,9 @@
       model: $("model").textContent.trim(),
       stream: true,
       stream_options: { include_usage: true },
-      max_tokens: Math.max(16, Math.min(32768, parseInt($("maxtok").value, 10) || 2048)),
+      max_tokens: Math.max(16, Math.min(65536, parseInt($("maxtok").value, 10) || 4096)),
       temperature: Math.max(0, Math.min(2, parseFloat($("temp").value) || 0)),
-      chat_template_kwargs: { enable_thinking: $("think").checked },
+      reasoning_effort: $("think").checked ? "xhigh" : "low",
       messages: ($("system").value.trim() ? [{ role: "system", content: $("system").value.trim() }] : []).concat(msgs),
     };
     const reqText = JSON.stringify(body);

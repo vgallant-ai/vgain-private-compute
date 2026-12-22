@@ -8,7 +8,12 @@
 #   /dev/loop61  draft  /srv/vpc/models/draft.mpk
 #   /dev/loop62  main   /srv/vpc/models/q4main.mpk  (Qwen4-35B-A3B, from vpc-2026.12.05-1)
 #   /dev/loop63  sw     /srv/vpc/software/vpc-2026.12.06-1.img  (image/build-software.sh, from vpc-2026.12.06-1)
-# Loops 60 and 61 hold the Qwen3.8 disks of earlier releases, so a slot can
+#   /dev/loop64  sw     /srv/vpc/software/vpc-2026.12.13-2.img  (vLLM nightly base; vpc-2026.12.13-3 builds the same bytes)
+#   /dev/loop65  sw     /srv/vpc/software/vpc-2026.12.15-1.img  (HiSparse CC copy path, from vpc-2026.12.15-1)
+#   /dev/loop66  draft  /srv/vpc/models/mgdraft.mpk  (Muse Glimmer 1.5 DFlash drafter, from vpc-2026.12.21-1)
+#   /dev/loop67  main   /srv/vpc/models/mgmain.mpk   (Muse Glimmer 1.5, from vpc-2026.12.21-1)
+#   /dev/loop68  sw     /srv/vpc/software/vpc-2026.12.21-1.img  (unpatched vLLM nightly + mg_kern, from vpc-2026.12.21-1)
+# Loops 60 to 65 hold the Qwen disks of earlier releases, so a slot can
 # still roll back to one of them.
 set -euo pipefail
 attach() { # number file
@@ -29,3 +34,8 @@ attach 60 /srv/vpc/models/main.mpk
 attach 61 /srv/vpc/models/draft.mpk
 attach 62 /srv/vpc/models/q4main.mpk
 attach 63 /srv/vpc/software/vpc-2026.12.06-1.img
+attach 64 /srv/vpc/software/vpc-2026.12.13-2.img
+attach 65 /srv/vpc/software/vpc-2026.12.15-1.img
+attach 66 /srv/vpc/models/mgdraft.mpk
+attach 67 /srv/vpc/models/mgmain.mpk
+attach 68 /srv/vpc/software/vpc-2026.12.21-1.img

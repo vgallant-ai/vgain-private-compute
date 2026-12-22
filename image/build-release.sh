@@ -1,10 +1,10 @@
 #!/bin/bash
 # Build the VGAIN Private Compute replica image on the build host.
 #   build-release.sh <release name>      e.g. vpc-2026.12.05-1
-# Steps: build the software disk (the vLLM image's /usr/local with the
-# reviewed HiSparse patch, sealed with dm-verity: build-software.sh) and check that,
-# among its Python packages, only the patched files differ from the vLLM
-# image's; add the profile, the terminator and the GPU helper; build on the
+# Steps: build the software disk (the vLLM image's /usr/local plus the
+# attention kernels and their plugin, sealed with dm-verity: build-software.sh)
+# and check that its Python packages equal the vLLM image's except the added
+# plugin; add the profile, the terminator and the GPU helper; build on the
 # vLLM image with /usr/local emptied and flatten it into one layer with the
 # same configuration; check its files against the vLLM image's; push; print
 # the digest and the disk's root hash.
@@ -15,13 +15,14 @@ PROFILE=$HERE/profile                         # the serving profile, committed w
 CACHE=${CACHE:-}                             # optional kernel caches harvested from a twin run
 OUT=${OUT:-$HOME/vpc-release/$REL}
 REG=${REG:?set REG to the image repository to push to, e.g. ghcr.io/vgallant-ai/vpc-replica}
-# The vLLM project's nightly image of vLLM 5a571ad7f7 (13 Dec 2026, CUDA 13.2, Python 3.14; linux/amd64), by digest.
-# It serves Qwen4 natively and carries the conf_compute_utils fix the old cc-fixes patch made.
-BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:6bfdfb6c6b486eb3dc449974f8bd6ec8e80a91ec927467efe23b4979639e0720}
+# The vLLM project's nightly image of vLLM 5abeebdb5b (21 Dec 2026, CUDA 13.2, Python 3.14; linux/amd64), by digest.
+# It serves Muse Glimmer 1.5 natively (vllm-project/vllm#75696) and carries the conf_compute_utils fix the old
+# cc-fixes patch made.
+BASE=${BASE:-docker.io/vllm/vllm-openai@sha256:4e7e3f07a5375eec055616e994157291656b5f87bbd008ad6d7c248901db4086}
 SP=/usr/local/lib/python3.14/dist-packages
-# The files the patch changes, the two files the HiSparse change adds, and the plugins (image/plugins).
-FIXES="vllm/platforms/cuda.py vllm/v1/core/block_pool.py vllm/v1/hisparse/runtime.py vllm/v1/worker/gpu/cudagraph_utils.py"
-ADDED="vllm/v1/hisparse/cc_backend.py vllm/v1/hisparse/cc_graph.py $(cd "$HERE/plugins" && find . -name '*.py' | sed 's|^\./||' | sort | tr '\n' ' ')"
+# No vLLM file is changed; the plugins' files are added (image/plugins).
+FIXES=""
+ADDED="$(cd "$HERE/plugins" && find . -name '*.py' | sed 's|^\./||' | sort | tr '\n' ' ')"
 # The plugins' minimal .dist-info directories carry no RECORD (record_check.py reports them as NORECORD).
 NORECORD="$(cd "$HERE/plugins" && ls -d *.dist-info | tr '\n' ' ')"
 # Exactly the Go that go.mod names (golang.org/dl installs it under ~/sdk).
@@ -38,7 +39,7 @@ rm -rf "$OUT"; mkdir -p "$R/opt/vpc/bin" "$R/opt/vpc/profile"
 docker pull -q "$BASE" >/dev/null
 echo "== software disk"
 BASE=$BASE "$HERE/build-software.sh" "$OUT/sw"
-echo "== check: the disk's Python packages equal the vLLM image's, except the patched files"
+echo "== check: the disk's Python packages equal the vLLM image's, except the added plugins"
 c=$(docker create "$BASE" true); trap 'docker rm "$c" >/dev/null 2>&1 || true' EXIT
 # All of /usr/local, as on the disk: package records also name files outside
 # dist-packages (the scripts in bin/).
@@ -48,7 +49,7 @@ python3 -I "$HERE/record_check.py" "$OUT$SP" | sort > "$OUT/record_check.base"
 python3 -I "$HERE/record_check.py" "$OUT/sw/usr-local/lib/python3.14/dist-packages" | sort > "$OUT/record_check.out"
 chmod -R u+w "$OUT/usr"; rm -rf "$OUT/usr"
 dif=$(diff "$OUT/record_check.base" "$OUT/record_check.out" | grep '^[<>]' | sort || true)
-dist=$(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2)
+dist=$(grep -o '^MOD [^ ]*vllm-[^ ]*dist-info' "$OUT/record_check.out" | head -1 | cut -d' ' -f2 || true)   # empty when nothing is patched
 want=$( { for f in $FIXES; do echo "> MOD $dist $f"; done; for f in $ADDED; do echo "> EXTRA $f"; done; for d in $NORECORD; do echo "> NORECORD $d"; done; } | sort)
 [ "$dif" = "$want" ] || { echo "UNEXPECTED DIFFERENCES:"; echo "$dif"; exit 1; }
 echo "vLLM image: changed or missing files vs RECORD: $(grep -c '^MOD\|^MISSING' "$OUT/record_check.base" || true)"

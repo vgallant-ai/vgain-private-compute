@@ -14,7 +14,7 @@ Last full review: **4 Dec 2026**.
 | CoCo Trustee | v0.23.0 Attestation Service, in its own TDX enclave | The `vpc-trustee` front accepts only `tdx` and `nvidia` evidence. |
 | go-tdx-guest | v0.3.1 | The broker's own quote check and `vgain-attest`. |
 | NVIDIA GPU | RTX PRO 6000 Blackwell, VBIOS 98.02.AF.00.01, guest driver **615.71.09** | The driver comes with Kata 4.4's GPU guest image. `nvidia-ml-py` 13.615.71. |
-| vLLM | The vLLM project's nightly image at commit `5a571ad7f7` (13 Dec 2026; CUDA 13.2, Python 3.14), by digest | On the software disk, plus `image/vllm-hisparse-cc.patch`, the two files in `image/hisparse/`, the prompt-step kernels in `image/kernels/` and their four plugins in `image/plugins/`, and nothing else (`image/record_check.py`, `image/layer_check.py`). Releases up to `vpc-2026.12.07-1` ran commit `f247de72b` with `image/vllm-cc-fixes.patch` as well. |
+| vLLM | The vLLM project's nightly image at commit `5abeebdb5` (21 Dec 2026; CUDA 13.2, Python 3.14), by digest | On the software disk, unpatched, plus the two attention kernels in `image/kernels/` and the two plugins in `image/plugins/` (kernel routing; structured outputs), and nothing else (`image/record_check.py`, `image/layer_check.py`). Releases `vpc-2026.12.13-2` to `vpc-2026.12.19-1` ran commit `5a571ad7f7` with `image/vllm-hisparse-cc.patch`; releases up to `vpc-2026.12.07-1` ran commit `f247de72b` with `image/vllm-cc-fixes.patch` as well. |
 
 ## How They Are Watched
 

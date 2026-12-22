@@ -14,17 +14,17 @@ Intel and NVIDIA signature chains; this test checks binding and measurement.)
 
 Tests:
   attest   quote binds each replica's TLS key; MRCONFIGID = deployed policy
-  sdk      OpenAI SDK chat (plain + streamed) with qwen4-35b-a3b, TLS ending in each enclave
+  sdk      OpenAI SDK chat (plain + streamed) with muse-glimmer-1.5, TLS ending in each enclave
   pages    New Key and Playground pages load from each enclave
   home     a request sent to the wrong GPU is answered by its home (the test sets
            the homes, as the operator's scheduler does in production)
   keylist  a new list revokes a key; an old list is refused (post and Valkey replay);
            expired and foreign-signed lists are refused
   salt     a client cache_salt is ignored (salt is per key)
-  context  over 256K live context waits, then 429 with Retry-After
-  effort   no setting = xhigh (thinks); reasoning_effort none / model-card "off" answer
-           in content (plain + streamed); low thinks; unknown levels and
-           conflicting settings are refused with 400
+  context  over 512K live context waits, then 429 with Retry-After
+  effort   no setting = xhigh (thinks); the model always reasons, so none, "off" and
+           enable_thinking false are taken as low and answer (plain + streamed);
+           low thinks; unknown levels and conflicting settings are refused with 400
   cors     preflight answered without a key, no credentials; answers carry
            Access-Control-Allow-Origin and expose the receipt headers
   tls12    TLS 1.2 with ECDHE-ECDSA AES-GCM reaches the attested key;
@@ -38,12 +38,17 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 DOMAIN = "api.private.vgallant.ai"
-MODEL = "qwen4-35b-a3b"
+MODEL = "muse-glimmer-1.5"
 PORT = 8443
 LABEL = b"attest-v1"
 HDR, OFF_CFG, OFF_RD = 48, 184, 520
 # the model's two end tokens (generation_config.json): banned so the holder keeps holding
-NO_EOS = {"248046": -100, "248044": -100}
+NO_EOS = {"200001": -100, "200008": -100}
+# 448x448 PNG: red left half, blue right half, a white "42" (made with Pillow; embedded so the tests need no imaging library)
+IMG42 = "iVBORw0KGgoAAAANSUhEUgAAAcAAAAHACAIAAAC6Ry8kAAALU0lEQVR42u3dfZCUdQHA8d3bu71XOLi3BXLuyNNxMIWcREzBREaLoTImbULHGixfSmByBEHADkiJl6NTwIqxQialNHIsC3QqknAUsxGxUqeQFBXhDugOOA7uZa//vN1HUPZuaB/x8/lvf3APzzy/vS/Pyz7PRrdXV0cgrC6r3mgjEFo5NgGAgAIIKICAAggoAAIKIKAAAgogoAACCoCAAggogIACCCiAgAIgoAACCiCgAAIKgIACCCiAgAIIKICAAiCgAAIKIKAAAgogoAAIKICAAggogIACIKAAAgogoAACCiCgAAgogIACCCiAgAIIKAACCiCgAAIKIKAACCiAgAIIKICAAggoAAIKIKAAAgogoAACCoCAAggogIACCCgAAgogoAACCiCgAAIKgIACCCiAgAIIKICAAiCgAAIKIKAAAgogoAAIKICAAggogIACIKAAAgogoAACCiCgAAgogIACCCiAgAIIKAACCiCgAAIKIKAACCiAgAIIKICAAggoAAIKIKAAAgogoAACCoCAAggogIACCCgAAgogoAACCiCgAAIKgIACCCiAgAIIKICAAiCgAAIKIKAAAgqAgAIIKICAAggogIACIKAAAgogoAACCiCgAAgogIACCCiAgAIIKAACCiCgAAIKIKAACCiAgAIIKICAAggoAAIKIKAAAgogoAACCoCAAggogIACCCgAAgogoAACCiCgAAIKgIACCCiAgAIIKICAAiCgAAIKIKAAAgqAgAIIKICAAggogIACIKAAAgogoAACCiCgAAgogIACCCiAgAIgoAACCiCgAAIKIKAACCiAgAIIKICAAggoAAIKIKAAAgogoAACCoCAAggogIACCCgAAgogoAACCiCgAAIKgIACCCiAgAIIKICAAiCgAAIKIKAAAgpAilybgI+m/Hh0YGlsQL+ckuKcQ63J5oPJ/c1d7R3dtgwCCsd6u8eil48uuvj8olEjCs4cGo9G0/60Kxl5+d9Hn9vW9ofNh7e82GZz8YGi26urbQXCqd/EiVX33BMYrL10R2dXxvuJBfnR6yaWXn916ZCqE9pp2PrPIw0/+++mvx42CwgoHz55NTWnbdiQU1zc94CedXr8vvmJM4fGM12HH69tXrJqX1fSbHBsLiIRyv/Yc3MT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"
+
+# answer room for checks that read the answer: the model reasons first, at least briefly
+REPLY_TOKENS = 2048
 
 results = []
 
@@ -196,9 +201,10 @@ def wait_installed(slots, ver, within=30):
 
 
 def chat(slot, key, text, max_tokens=16, **extra):
+    # the model always reasons first: checks that read the answer pass max_tokens with room for it
     r = sdk(slot, key).chat.completions.with_raw_response.create(
         model=MODEL, messages=[{"role": "user", "content": text}], max_tokens=max_tokens, temperature=0,
-        extra_body={"chat_template_kwargs": {"enable_thinking": False}, **extra})
+        extra_body={"reasoning_effort": "low", **extra})
     return r.headers.get("x-vpc-slot"), r.parse()
 
 
@@ -252,15 +258,15 @@ def main():
     # sdk: one chat per enclave, each on its own home
     for key, sn in ((A, first), (B, second)):
         try:
-            served, r = chat(slots[sn], key, "Reply with the single word: ready")
+            served, r = chat(slots[sn], key, "Reply with the single word: ready", max_tokens=REPLY_TOKENS)
             step(f"sdk {sn}: chat.completions", served == sn and r.model == MODEL and bool(r.choices[0].message.content),
                  f"served by {served}, model {r.model}, {r.choices[0].message.content!r}")
         except Exception as e:
             step(f"sdk {sn}: chat.completions", False, repr(e))
         try:
             st = sdk(slots[sn], key).chat.completions.create(
-                model=MODEL, messages=[{"role": "user", "content": "Count from 1 to 5."}], max_tokens=32, stream=True,
-                stream_options={"include_usage": True}, extra_body={"chat_template_kwargs": {"enable_thinking": False}})
+                model=MODEL, messages=[{"role": "user", "content": "Count from 1 to 5."}], max_tokens=REPLY_TOKENS, stream=True,
+                stream_options={"include_usage": True}, extra_body={"reasoning_effort": "low"})
             text, usage = "", None
             for ch in st:
                 if ch.choices and ch.choices[0].delta.content:
@@ -274,7 +280,7 @@ def main():
     # effort: what the request chooses reaches the model; the default is xhigh
     def ask(slot, key, body, stream=False):
         body = {"model": MODEL, "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
-                "max_tokens": 96, "temperature": 0, **body}
+                "max_tokens": REPLY_TOKENS, "temperature": 0, **body}
         with client(slot, 300) as c:
             if not stream:
                 r = c.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
@@ -302,16 +308,16 @@ def main():
                 code, text, think, err = ask(slots[sn], key, {})
                 step(f"effort {sn}: no setting thinks (the default level, xhigh, is unit-tested)", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
                 code, text, think, err = ask(slots[sn], key, {"reasoning_effort": "none"})
-                step(f"effort {sn}: reasoning_effort none answers in content", code == 200 and bool(text.strip()) and not think,
+                step(f"effort {sn}: reasoning_effort none is taken as low and answers", code == 200 and bool(text.strip()),
                      f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
             except Exception as e:
                 step(f"effort {sn}", False, repr(e))
         try:
             code, text, think, err = ask(slots[first], A, {"chat_template_kwargs": {"reasoning_effort": "off"}}, stream=True)
-            step("effort: model-card off, streamed, answers in content", code == 200 and bool(text.strip()) and not think,
+            step("effort: off, streamed, is taken as low and answers", code == 200 and bool(text.strip()),
                  f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
             code, text, think, err = ask(slots[first], A, {"chat_template_kwargs": {"enable_thinking": False}}, stream=True)
-            step("effort: enable_thinking false, streamed, answers in content", code == 200 and bool(text.strip()) and not think,
+            step("effort: enable_thinking false, streamed, is taken as low and answers", code == 200 and bool(text.strip()),
                  f"HTTP {code}, {text!r}, reasoning {len(think)} chars {err}")
             code, text, think, err = ask(slots[first], A, {"reasoning_effort": "low"})
             step("effort: reasoning_effort low thinks", code == 200 and bool(think), f"HTTP {code}, reasoning {len(think)} chars {err}")
@@ -321,6 +327,44 @@ def main():
             step("effort: thinking off with a level refused", code == 400, f"HTTP {code}")
         except Exception as e:
             step("effort", False, repr(e))
+
+    # features: images, function calling and structured JSON reach the model and come back usable
+    if "features" not in skip:
+        try:
+            url = "data:image/png;base64," + IMG42
+            code, text, think, err = ask(slots[first], A, {"reasoning_effort": "low", "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": url}},
+                {"type": "text", "text": "What two colours fill this image, and what number is written on it? Answer in one short sentence."}]}]})
+            t = text.lower()
+            step("features: image input read", code == 200 and "red" in t and "blue" in t and ("42" in t or "forty" in t), f"HTTP {code}, {text.strip()[:120]!r} {err}")
+        except Exception as e:
+            step("features: image input", False, repr(e))
+        try:
+            tools = [{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
+                      "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+            body = {"model": MODEL, "messages": [{"role": "user", "content": "What is the weather in Kuala Lumpur right now? Use the tool."}],
+                    "tools": tools, "tool_choice": "auto", "max_tokens": REPLY_TOKENS, "temperature": 0, "reasoning_effort": "low"}
+            with client(slots[first], 300) as c:
+                r = c.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {A}"})
+            calls = (r.json()["choices"][0]["message"].get("tool_calls") or []) if r.status_code == 200 else []
+            args = json.loads(calls[0]["function"]["arguments"]) if calls else {}
+            step("features: function call made", bool(calls) and calls[0]["function"]["name"] == "get_weather" and "kuala" in str(args.get("city", "")).lower(),
+                 f"HTTP {r.status_code}, {calls[:1]!r}"[:200])
+            code, _, _, err = ask(slots[first], A, {"tools": tools, "tool_choice": "required"})
+            step("features: forced tool choice refused", code == 400, f"HTTP {code} {err}")
+        except Exception as e:
+            step("features: function call", False, repr(e))
+        try:
+            schema = {"type": "object", "properties": {"city": {"type": "string"}, "country": {"type": "string"}, "population_millions": {"type": "number"}},
+                      "required": ["city", "country", "population_millions"], "additionalProperties": False}
+            code, text, think, err = ask(slots[first], A, {"reasoning_effort": "low",
+                "messages": [{"role": "user", "content": "Give the capital of Malaysia with its country and population in millions."}],
+                "response_format": {"type": "json_schema", "json_schema": {"name": "city", "schema": schema, "strict": True}}})
+            j = json.loads(text) if code == 200 else {}
+            step("features: structured JSON follows the schema", set(j) == {"city", "country", "population_millions"} and isinstance(j["population_millions"], (int, float)),
+                 f"HTTP {code}, {text.strip()[:120]!r} {err}")
+        except Exception as e:
+            step("features: structured JSON", False, repr(e))
 
     # cors: browser clients (any origin, never credentials)
     if "cors" not in skip:
@@ -460,7 +504,7 @@ def main():
 
     # context: hold > budget on A, then a second request waits ~60 s and gets 429
     if "context" not in skip:
-        big = f"[{run}-ctx] " + "lorem ipsum dolor sit amet " * 24000  # ~140K tokens
+        big = f"[{run}-ctx] " + "lorem ipsum dolor sit amet " * 70000  # ~420K tokens (+ 30K answer)
         hold = {"err": None}
 
         def holder():
@@ -468,7 +512,7 @@ def main():
                 st = sdk(slots[first], A, 900).chat.completions.create(
                     model=MODEL, messages=[{"role": "user", "content": big + "\nWrite a very long story."}],
                     max_tokens=30000, stream=True, logit_bias=NO_EOS,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": False}})
+                    extra_body={"reasoning_effort": "low"})
                 for _ in st:
                     if hold.get("stop"):
                         st.close()
@@ -480,15 +524,15 @@ def main():
         time.sleep(20)
         t0 = time.time()
         try:
-            chat(slots[first], A, "lorem ipsum " * 50000)
-            step("context: request over 256K waits then 429", False, "served")
+            chat(slots[first], A, "lorem ipsum " * 50000)  # ~150K tokens
+            step("context: request over 512K waits then 429", False, "served")
         except openai.RateLimitError as e:
             waited = time.time() - t0
             ra = e.response.headers.get("retry-after")
-            step("context: request over 256K waits then 429", 50 <= waited <= 75 and ra is not None,
+            step("context: request over 512K waits then 429", 50 <= waited <= 75 and ra is not None,
                  f"waited {waited:.0f} s, Retry-After {ra}, {e.message[:140]}")
         except Exception as e:
-            step("context: request over 256K waits then 429", False, repr(e))
+            step("context: request over 512K waits then 429", False, repr(e))
         hold["stop"] = True
         th.join(30)
         step("context: holder ran without error", hold["err"] is None, hold["err"] or "")

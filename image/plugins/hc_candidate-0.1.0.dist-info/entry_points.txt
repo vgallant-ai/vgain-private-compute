@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-hc_candidate = hc_candidate:register

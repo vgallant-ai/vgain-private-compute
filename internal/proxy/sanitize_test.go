@@ -204,36 +204,34 @@ func TestClientCacheSaltDroppedAndAliases(t *testing.T) {
 func TestReasoningEffort(t *testing.T) {
 	const pre = `{"model":"m","messages":[{"role":"user","content":"x"}]`
 	cases := []struct {
-		extra    string
-		want     string // reasoning_effort upstream; "" = request refused
-		preserve any
+		extra string
+		want  string // reasoning_effort upstream; "" = request refused
 	}{
-		{``, "xhigh", nil}, // default
-		{`,"reasoning_effort":"high"`, "high", nil},
-		{`,"reasoning_effort":"low"`, "low", nil},
-		{`,"reasoning_effort":"none"`, "off", nil},
-		{`,"reasoning_effort":"off"`, "off", nil},
-		{`,"reasoning_effort":"medium"`, "high", nil},
-		{`,"reasoning_effort":"minimal"`, "low", nil},
-		{`,"reasoning_effort":"max"`, "xhigh", nil},
-		{`,"reasoning_effort":null`, "xhigh", nil},
-		{`,"chat_template_kwargs":{"reasoning_effort":"low"}`, "low", nil},
-		{`,"chat_template_kwargs":{"reasoning_effort":"off","preserve_thinking":true}`, "off", true},
-		// the thinking-off switch: no xhigh default next to it
-		{`,"chat_template_kwargs":{"enable_thinking":false}`, "off", nil},
-		{`,"chat_template_kwargs":{"enable_thinking":true}`, "xhigh", nil},
-		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"`, "off", nil},
-		{`,"chat_template_kwargs":{"enable_thinking":true},"reasoning_effort":"low"`, "low", nil},
-		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"low"}`, "low", nil},
-		{`,"chat_template_kwargs":{"evil":"{{ x }}"}`, "xhigh", nil},
+		{``, "xhigh"}, // default
+		{`,"reasoning_effort":"high"`, "high"},
+		{`,"reasoning_effort":"medium"`, "medium"},
+		{`,"reasoning_effort":"low"`, "low"},
+		{`,"reasoning_effort":"none"`, "low"},
+		{`,"reasoning_effort":"off"`, "low"},
+		{`,"reasoning_effort":"minimal"`, "low"},
+		{`,"reasoning_effort":"max"`, "xhigh"},
+		{`,"reasoning_effort":null`, "xhigh"},
+		{`,"chat_template_kwargs":{"reasoning_effort":"medium"}`, "medium"},
+		{`,"chat_template_kwargs":{"reasoning_effort":"low","preserve_thinking":true}`, "low"},
+		// the thinking switch of other models: false = the least reasoning
+		{`,"chat_template_kwargs":{"enable_thinking":false}`, "low"},
+		{`,"chat_template_kwargs":{"enable_thinking":true}`, "xhigh"},
+		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"`, "low"},
+		{`,"chat_template_kwargs":{"enable_thinking":true},"reasoning_effort":"low"`, "low"},
+		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"low"}`, "low"},
+		{`,"chat_template_kwargs":{"evil":"{{ x }}","current_date":"1999-01-01"}`, "xhigh"},
 		// refused: unknown level, conflicts, wrong types
-		{`,"reasoning_effort":"ultra"`, "", nil},
-		{`,"reasoning_effort":3`, "", nil},
-		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"high"`, "", nil},
-		{`,"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"off"}`, "", nil},
-		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"high"}`, "", nil},
-		{`,"chat_template_kwargs":{"preserve_thinking":"yes"}`, "", nil},
-		{`,"chat_template_kwargs":[]`, "", nil},
+		{`,"reasoning_effort":"ultra"`, ""},
+		{`,"reasoning_effort":3`, ""},
+		{`,"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"high"`, ""},
+		{`,"chat_template_kwargs":{"enable_thinking":"no"}`, ""},
+		{`,"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"high"}`, ""},
+		{`,"chat_template_kwargs":[]`, ""},
 	}
 	for _, c := range cases {
 		n, err := normalize([]byte(pre+c.extra+`}`), "m", nil, 100, 1500, "xhigh")
@@ -252,22 +250,13 @@ func TestReasoningEffort(t *testing.T) {
 			t.Errorf("%s: top-level reasoning_effort sent upstream", c.extra)
 		}
 		kw := m["chat_template_kwargs"].(map[string]any)
-		if kw["reasoning_effort"] != c.want || kw["preserve_thinking"] != c.preserve {
-			t.Errorf("%s: chat_template_kwargs = %v, want effort %s", c.extra, kw, c.want)
-		}
-		if _, ok := kw["enable_thinking"]; ok {
-			t.Errorf("%s: enable_thinking sent upstream", c.extra)
-		}
-		allowedKw := map[string]bool{"reasoning_effort": true, "preserve_thinking": true}
-		for k := range kw {
-			if !allowedKw[k] {
-				t.Errorf("%s: %s passed", c.extra, k)
-			}
+		if kw["reasoning_effort"] != c.want || len(kw) != 1 {
+			t.Errorf("%s: chat_template_kwargs = %v, want only effort %s", c.extra, kw, c.want)
 		}
 	}
 }
 
-// With no Effort configured the filter behaves as before Qwen4: the top-level
+// With no Effort configured the filter behaves as the first releases did: the top-level
 // field passes as sent, and chat_template_kwargs keeps only enable_thinking.
 func TestNoEffortKeepsOldBehaviour(t *testing.T) {
 	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"high","enable_thinking":true}}`), "m", nil, 100, 1500, "")
@@ -283,22 +272,34 @@ func TestNoEffortKeepsOldBehaviour(t *testing.T) {
 	}
 }
 
-func TestEffortDefaultOffWithThinkingOn(t *testing.T) {
-	n, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"chat_template_kwargs":{"enable_thinking":true}}`), "m", nil, 100, 1500, "off")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kw := decode(t, n.body)["chat_template_kwargs"].(map[string]any); kw["reasoning_effort"] != "high" {
-		t.Errorf("chat_template_kwargs = %v", kw)
-	}
-	if EffortLevel("medium") != "high" || EffortLevel("bogus") != "" {
+func TestEffortLevel(t *testing.T) {
+	if EffortLevel("medium") != "medium" || EffortLevel("off") != "low" || EffortLevel("max") != "xhigh" || EffortLevel("bogus") != "" {
 		t.Error("EffortLevel")
 	}
 }
 
 func TestEffortErrorEchoesClientValue(t *testing.T) {
-	_, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"minimal","chat_template_kwargs":{"enable_thinking":false}}`), "m", nil, 100, 1500, "xhigh")
-	if err == nil || !strings.Contains(err.msg, `"minimal"`) {
+	_, err := normalize([]byte(`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"medium","chat_template_kwargs":{"enable_thinking":false}}`), "m", nil, 100, 1500, "xhigh")
+	if err == nil || !strings.Contains(err.msg, `"medium"`) {
 		t.Fatalf("error %v", err)
+	}
+}
+
+func TestForcedToolChoiceRefused(t *testing.T) {
+	const f = `{"model":"m","messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","function":{"name":"f"}}]%s}`
+	for tc, ok := range map[string]bool{
+		``: true, `,"tool_choice":null`: true, `,"tool_choice":"auto"`: true, `,"tool_choice":"none"`: true,
+		`,"tool_choice":"required"`: false, `,"tool_choice":{"type":"function","function":{"name":"f"}}`: false, `,"tool_choice":5`: false,
+	} {
+		n, err := normalize([]byte(strings.Replace(f, "%s", tc, 1)), "m", nil, 32768, 1500, "xhigh")
+		if ok && err != nil {
+			t.Errorf("%s: refused: %v", tc, err)
+		}
+		if ok && err == nil && decode(t, n.body)["tools"] == nil {
+			t.Errorf("%s: tools lost", tc)
+		}
+		if !ok && (err == nil || err.status != 400 || err.param != "tool_choice") {
+			t.Errorf("%s: want a 400 on tool_choice, got %+v", tc, err)
+		}
 	}
 }

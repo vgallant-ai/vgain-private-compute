@@ -1,7 +1,7 @@
 #!/bin/bash
 # VGAIN Private Compute replica entry point (runs inside the GPU enclave).
 #  1. Opens the software disk (CUDA, Python, vLLM; mounted at /usr/local) and
-#     the Modelwrap model disk with dm-verity: every block read is checked
+#     the Modelwrap model and drafter disks with dm-verity: every block read is checked
 #     against the root hash in this container's spec, which initdata measures.
 #  2. Points every compiler/kernel cache at enclave memory, seeded from the
 #     caches built into this image, if any (never the host's disks).
@@ -19,6 +19,7 @@ while IFS= read -r v; do
   esac
 done < <(compgen -e)
 : "${VPC_SW_ROOTHASH:?}" "${VPC_SW_HASHOFFSET:?}" "${VPC_MAIN_ROOTHASH:?}" "${VPC_MAIN_HASHOFFSET:?}"
+: "${VPC_DRAFT_ROOTHASH:?}" "${VPC_DRAFT_HASHOFFSET:?}"
 export DM_DISABLE_UDEV=1
 if [ ! -e /dev/mapper/control ]; then
   m=$(awk '$2=="device-mapper"{print $1}' /proc/misc)
@@ -34,6 +35,7 @@ openv() { # device name roothash hashoffset mountpoint
 openv /dev/vpc-sw vpcsw "$VPC_SW_ROOTHASH" "$VPC_SW_HASHOFFSET" /usr/local
 ldconfig
 openv /dev/vpc-main vpcmain "$VPC_MAIN_ROOTHASH" "$VPC_MAIN_HASHOFFSET" /m/main
+openv /dev/vpc-draft vpcdraft "$VPC_DRAFT_ROOTHASH" "$VPC_DRAFT_HASHOFFSET" /m/draft
 # vLLM's processes share inputs through /dev/shm (enclave memory); size it as
 # in the enclave check of 5 Dec 2026. tmpfs takes memory only as it is used.
 mount -o remount,size=64G /dev/shm
@@ -45,7 +47,7 @@ export HOME=/tmp/vpc-home XDG_CACHE_HOME=$C TRITON_CACHE_DIR=$C/triton TORCHINDU
   VLLM_CACHE_ROOT=$C/vllm FLASHINFER_WORKSPACE_BASE=$C TILELANG_CACHE_DIR=$C/tilelang TVM_CACHE_DIR=$C/tvm \
   CUDA_CACHE_PATH=$C/nv HF_HOME=$C/hf-empty
 
-export GPU=0 HOST=127.0.0.1 PORT=8000 MODEL=/m/main
+export GPU=0 HOST=127.0.0.1 PORT=8000 MODEL=/m/main DRAFT=/m/draft
 export VPC_ENGINE=http://127.0.0.1:8000
 export VPC_ENGINE_CMD=/opt/vpc/profile/serve.sh
 export VPC_GPU_HELPER="/usr/bin/python3 -I /opt/vpc/gpu_evidence.py"

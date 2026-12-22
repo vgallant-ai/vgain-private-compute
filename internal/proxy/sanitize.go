@@ -101,8 +101,17 @@ func normalize(raw []byte, publicModel string, aliases map[string]bool, maxOutpu
 			return nil, bad("top_logprobs", "'top_logprobs' must be an integer between 0 and 20")
 		}
 	}
+	// Forced tool calls: vLLM does not enforce "required" or a named tool for
+	// this model (its tool calls are not JSON) and would answer in plain text
+	// without saying so. Refuse, so the caller knows.
+	if v, ok := m["tool_choice"]; ok && string(v) != "null" {
+		var s string
+		if json.Unmarshal(v, &s) != nil || (s != "auto" && s != "none") {
+			return nil, bad("tool_choice", "This model supports tool_choice \"auto\" (the default) and \"none\". It cannot be forced to call a tool.")
+		}
+	}
 	// Thinking settings: see resolveEffort. With no Effort configured, only
-	// the documented thinking switch passes (the behaviour before Qwen4).
+	// the thinking switch passes (the behaviour of the first releases).
 	if effort == "" {
 		if v, ok := m["chat_template_kwargs"]; ok {
 			var kw map[string]json.RawMessage
@@ -200,16 +209,17 @@ func estimatePrompt(messages, tools json.RawMessage, imageTokens int) int {
 }
 
 // effortLevels maps every accepted reasoning_effort value to one of the
-// four levels the Qwen4 chat template takes (model card, "Thinking
-// Control": xhigh, high, low, off). Other APIs' names map to the nearest
-// level, as vLLM's --reasoning-effort-map does: none is OpenAI's "no
-// reasoning", and max, medium and minimal are names other APIs use.
+// four levels the Muse Glimmer 1.5 chat template takes (model card,
+// "Reasoning Effort": low, medium, high, xhigh; the template refuses any
+// other value). The model always reasons, so the "no reasoning" names other
+// APIs use (none, off, minimal) map to the nearest level, low, and max to
+// xhigh, as vLLM's --reasoning-effort-map maps names a model lacks.
 var effortLevels = map[string]string{
-	"xhigh": "xhigh", "high": "high", "low": "low", "off": "off",
-	"none": "off", "max": "xhigh", "medium": "high", "minimal": "low",
+	"xhigh": "xhigh", "high": "high", "medium": "medium", "low": "low",
+	"max": "xhigh", "minimal": "low", "none": "low", "off": "low",
 }
 
-const effortValues = "xhigh, high, low or off (none, max, medium and minimal are also accepted)"
+const effortValues = "xhigh, high, medium or low (max, minimal, none and off are also accepted)"
 
 // EffortLevel is the template level for an accepted reasoning_effort value,
 // or "" when the value is not accepted (for checking a configured default).
@@ -230,14 +240,13 @@ func effortValue(param string, v json.RawMessage) (string, string, *reqErr) {
 }
 
 // resolveEffort turns the client's thinking settings into the
-// chat_template_kwargs the engine gets: exactly one reasoning_effort level,
-// plus preserve_thinking when the client set it. The client may choose
-// through the OpenAI field reasoning_effort, the model card's
-// chat_template_kwargs.reasoning_effort, or the older
-// chat_template_kwargs.enable_thinking switch (false = off). A request that
-// chooses nothing gets def. enable_thinking itself never goes upstream, so
-// the engine cannot see two settings that disagree (the template refuses
-// enable_thinking=false next to an effort other than off).
+// chat_template_kwargs the engine gets: exactly one reasoning_effort level
+// and nothing else. The client may choose through the OpenAI field
+// reasoning_effort, the model card's chat_template_kwargs.reasoning_effort,
+// or the thinking switch other models use (chat_template_kwargs
+// .enable_thinking): this model cannot stop reasoning, so false asks for the
+// least, low. A request that chooses nothing gets def. enable_thinking
+// itself never goes upstream (the template does not read it).
 func resolveEffort(m map[string]json.RawMessage, def string) (map[string]any, *reqErr) {
 	var top, inner, topRaw, innerRaw string
 	if v, ok := m["reasoning_effort"]; ok && string(v) != "null" {
@@ -247,7 +256,6 @@ func resolveEffort(m map[string]json.RawMessage, def string) (map[string]any, *r
 		}
 		top, topRaw = lvl, raw
 	}
-	out := map[string]any{}
 	var thinking *bool
 	if v, ok := m["chat_template_kwargs"]; ok && string(v) != "null" {
 		var kw map[string]json.RawMessage
@@ -268,13 +276,6 @@ func resolveEffort(m map[string]json.RawMessage, def string) (map[string]any, *r
 			}
 			thinking = &b
 		}
-		if pt, ok := kw["preserve_thinking"]; ok && string(pt) != "null" {
-			var b bool
-			if json.Unmarshal(pt, &b) != nil {
-				return nil, bad("chat_template_kwargs", "'preserve_thinking' must be a boolean")
-			}
-			out["preserve_thinking"] = b
-		}
 	}
 	if top != "" && inner != "" && top != inner {
 		return nil, bad("reasoning_effort", fmt.Sprintf("reasoning_effort (%q) and chat_template_kwargs.reasoning_effort (%q) disagree; send one.", topRaw, innerRaw))
@@ -283,24 +284,19 @@ func resolveEffort(m map[string]json.RawMessage, def string) (map[string]any, *r
 	if lvl == "" {
 		lvl, raw = top, topRaw
 	}
-	if thinking != nil {
-		switch {
-		case !*thinking && lvl == "":
-			lvl = "off"
-		case !*thinking && lvl != "off":
-			return nil, bad("chat_template_kwargs", fmt.Sprintf("enable_thinking=false turns thinking off, but reasoning_effort asks for %q; send one.", raw))
-		case *thinking && lvl == "off":
-			return nil, bad("chat_template_kwargs", fmt.Sprintf("enable_thinking=true asks for thinking, but reasoning_effort is %q; send one.", raw))
+	if thinking != nil && !*thinking {
+		switch lvl {
+		case "":
+			lvl = "low"
+		case "low":
+		default:
+			return nil, bad("chat_template_kwargs", fmt.Sprintf("enable_thinking=false asks for the least reasoning (low), but reasoning_effort asks for %q; send one.", raw))
 		}
 	}
 	if lvl == "" {
 		lvl = effortLevels[def]
-		if lvl == "off" && thinking != nil && *thinking {
-			lvl = "high" // asked for thinking without a level: the model's own default
-		}
 	}
-	out["reasoning_effort"] = lvl
-	return out, nil
+	return map[string]any{"reasoning_effort": lvl}, nil
 }
 
 func mustJSON(v any) json.RawMessage {

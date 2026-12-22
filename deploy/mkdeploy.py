@@ -26,14 +26,15 @@ DISKS = {  # role: (loop device, size bytes, root hash, hash offset, volume name
     # The software disk (image/build-software.sh): the vLLM image's /usr/local
     # with the reviewed patches, mounted at /usr/local. Named after its release.
     "sw": ("/dev/loop65", 24696287232, "807f52cb516a844072d9ed7855e26b5ec42994585471edcefe6e4fabf9b8affd", 24503332864, "vpc-sw-20261215-1"),
-    # Modelwrap v0.3.0.
-    # Qwen/Qwen4-35B-A3B. The volume is named after the model, so the previous
-    # release's disks stay attached while the slots roll over one at a time.
-    "main": ("/dev/loop62", 114570850304, "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c", 113675751424, "vpc-q4main"),
+    # Modelwrap v0.3.0. meta-models/Muse-Glimmer-1.5-30B-NVFP4 and its DFlash
+    # drafter. Each volume is named after its model, so the previous release's
+    # disks stay attached while the slots roll over one at a time.
+    "main": ("/dev/loop67", 17567420416, "a3537a1b81e26fbecd5d299fb1b43fba164fa948beeadec465081793371207dc", 17430159360, "vpc-mgmain"),
+    "draft": ("/dev/loop66", 1885016064, "2f9f122b59814e293aec2386167deeb46143bb62ed6239079253446a77ac93ed", 1870278656, "vpc-mgdraft"),
 }
 # AIR receipts name the weights by repository@commit (model_version); the
 # hash they carry is DISKS["main"]'s root hash (model_hash).
-MODEL_VERSION = "Qwen/Qwen4-35B-A3B@849378c8db0d4537b7c6731738147378729d8920"
+MODEL_VERSION = "meta-models/Muse-Glimmer-1.5-30B-NVFP4@10be8b0abc62ea899ac715f7d9ad29517b203604"
 VALKEY_IMAGE = "valkey/valkey:9.1.4-alpine@sha256:56729e68bdda139cbd3f6a2538683dc3523325fc5711ea1a379938f1b37893f0"
 # Kata TDX sizes the enclave statically: TD RAM = default_memory + limit.
 # The host bills the TD's private pages to the pod cgroup as the guest
@@ -105,7 +106,7 @@ def slots(image, release, pub, twin):
         # take only the public roots, vpc-term's default)
         env.append({"name": "VPC_CA_ROOTS", "value": "public,staging"})
     # requests let through to the engine at once: vLLM's --max-num-seqs (serve.sh)
-    env.append({"name": "VPC_MAX_RUNNING", "value": "20"})
+    env.append({"name": "VPC_MAX_RUNNING", "value": "31"})
     for n, (_, _, root, off, _) in DISKS.items():
         env += [{"name": f"VPC_{n.upper()}_ROOTHASH", "value": root},
                 {"name": f"VPC_{n.upper()}_HASHOFFSET", "value": str(off)}]

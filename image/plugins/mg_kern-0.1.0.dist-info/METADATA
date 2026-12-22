@@ -1,0 +1,4 @@
+Metadata-Version: 2.1
+Name: mg_kern
+Version: 0.1.0
+Summary: Route Muse Glimmer 1.5 long-context attention (decode, prefill) to the kernel files in /usr/local/lib/vpc-kernels

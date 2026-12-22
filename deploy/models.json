@@ -27,6 +27,22 @@
    "pack_schema": "1",
    "fingerprint": "e3cb134cd6a30c371151cbd338602b55286be8144345d49dd15f859772de363c_113675751424_6635deff-c3a8-5dee-8522-84cbae8c767e",
    "size_bytes": 114570850304
+  },
+  {
+   "role": "main",
+   "hf_repo": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+   "hf_commit": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+   "pack_schema": "1",
+   "fingerprint": "a3537a1b81e26fbecd5d299fb1b43fba164fa948beeadec465081793371207dc_17430159360_1baeaae2-ad5b-50e1-8fc6-286b1bc05e77",
+   "size_bytes": 17567420416
+  },
+  {
+   "role": "draft",
+   "hf_repo": "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+   "hf_commit": "29586efd3008f8df8f0c6fd573ec283e3cd85e43",
+   "pack_schema": "1",
+   "fingerprint": "2f9f122b59814e293aec2386167deeb46143bb62ed6239079253446a77ac93ed_1870278656_1b05fec2-048d-5c13-bd16-6a7b16b12c10",
+   "size_bytes": 1885016064
   }
  ]
 }

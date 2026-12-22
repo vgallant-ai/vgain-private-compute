@@ -1,0 +1,2 @@
+[vllm.general_plugins]
+mg_kern = mg_kern:register

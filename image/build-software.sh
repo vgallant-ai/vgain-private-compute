@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the replica's software disk: the vLLM image's /usr/local (CUDA, Python
-# packages, vLLM) with the reviewed vLLM HiSparse patch, the prompt-step kernels
-# and their vLLM plugins (image/kernels, image/plugins), as a read-only EROFS image
+# packages, vLLM) unchanged, plus the attention kernels and the vLLM plugins
+# (image/kernels, image/plugins), as a read-only EROFS image
 # sealed with dm-verity. The enclave mounts it at /usr/local after checking it
 # against the root hash in its measured policy, the way it mounts the model
 # disk, so the software is read from disk on demand instead of being held in
@@ -30,26 +30,17 @@ c=$(docker create "$BASE" true); trap 'docker rm "$c" >/dev/null 2>&1 || true' E
 docker export "$c" | tar -x -p -C "$D" --strip-components=2 usr/local
 docker rm "$c" >/dev/null; trap - EXIT
 
-echo "== apply the patch"
+echo "== add the kernels and the plugins"
 STAMP=$OUT/.stamp; touch "$STAMP"; sleep 1.1
-patch -p0 -d "$D/$PY" --no-backup-if-mismatch -s < "$HERE/vllm-hisparse-cc.patch"
-install -m 644 "$HERE/hisparse/cc_backend.py" "$HERE/hisparse/cc_graph.py" "$D/$PY/vllm/v1/hisparse/"
-# The prompt-step kernels and the vLLM plugins that route to them (image/kernels, image/plugins). Each plugin is a
-# package with a minimal .dist-info, so vLLM finds it through its `vllm.general_plugins` entry point; it does
-# nothing unless serve.sh sets its variable. The kernels and the tuned MoE tile table go outside the Python packages.
+# The attention kernels and the vLLM plugins (image/kernels, image/plugins). Each plugin is a
+# package with a minimal .dist-info, so vLLM finds it through its `vllm.general_plugins` entry point. The
+# kernel plugin does nothing unless serve.sh sets its variables. The kernels go outside the Python packages. vLLM itself is not patched.
 for p in "$HERE"/plugins/*/; do
   n=$(basename "$p"); install -d -m 755 "$D/$PY/$n"; install -m 644 "$p"* "$D/$PY/$n/"
 done
-install -d -m 755 "$D/lib/vpc-kernels/moe-configs"
+install -d -m 755 "$D/lib/vpc-kernels"
 install -m 644 "$HERE"/kernels/*.py "$D/lib/vpc-kernels/"
-install -m 644 "$HERE"/kernels/moe-configs/*.json "$D/lib/vpc-kernels/moe-configs/"
-# The vLLM image's bytecode of a patched file no longer matches it. Remove it:
-# the replica runs with PYTHONDONTWRITEBYTECODE=1 and compiles those few files
-# in memory at start.
-find "$D/$PY" -newer "$STAMP" -type f -name '*.py' | while read -r f; do
-  n=$(basename "$f" .py); rm -f "$(dirname "$f")/__pycache__/$n".cpython-314*.pyc
-done
-# Everything the patch step touched gets the same fixed time (files and the
+# Everything this step added gets the same fixed time (files and the
 # directories they sit in); the rest keeps the vLLM image's times, which its
 # bytecode headers check.
 find "$D" -newer "$STAMP" -exec touch -h -d @0 {} +

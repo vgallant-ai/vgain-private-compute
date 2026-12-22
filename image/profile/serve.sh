@@ -1,64 +1,57 @@
 #!/bin/bash
-# Qwen4-35B-A3B production serving profile: one GPU per replica, the vLLM project's nightly image
-# (vllm/vllm-openai@sha256:6bfdfb6c..., vLLM 5a571ad7f7 of 13 Dec 2026, Python 3.14) with one reviewed patch
-# (image/vllm-hisparse-cc.patch) on the software disk.
+# Muse Glimmer 1.5 (30B, NVFP4; Meta, Apache-2.0) production serving profile: one GPU per replica, the vLLM project's
+# nightly image (vllm/vllm-openai@sha256:4e7e3f07..., vLLM 5abeebdb5 of 21 Dec 2026, Python 3.14), which serves the
+# model natively (vllm-project/vllm#75696). vLLM is not patched.
 #
-# Native precision throughout: BF16 weights, BF16 conversation memory (KV cache), BF16 indexer cache, the model's own
-# state dtypes. No FP8 KV, no speculative decoding.
-# Prompt-step kernels (13 Dec 2026; source in image/kernels, the vLLM plugins that route to them in image/plugins,
-# both on the software disk at /usr/local/lib/vpc-kernels and in the Python packages). The plugins send only the
-# prompt rows of a step to these kernels; decode steps (CUDA graphs) keep vLLM's own path, except the MoE tile table:
-#   MoE experts       --moe-backend triton with the tile table tuned on this card (moe-configs/); prompt batches of
-#                     65..8192 rows run moe_prefill_k14a.py (moe_candidate)
-#   sparse attention  the prompt-chunk rows of HiSparse's QSA call run qsa_prefill_b20p.py (qsa_candidate), which
-#                     addresses vLLM's whole KV buffer (QSA_FULL_KV)
-#   HC boundary       the prompt-step combine-and-mix runs hc_boundary_h10.py (hc_candidate); vLLM itself now fuses
-#                     the HC up projection + gate mix on sm_120
-#   GDN               vLLM's own fused GDN prompt conv also for steps that mix decode and prompt rows (gdn_conv)
-# 20 users at 256K context per GPU. HiSparse keeps each conversation's full KV in a fixed 101 GiB pool in enclave
-# memory and copies the rows each step needs to the GPU, so 20 x 256K conversations fit where the GPU alone holds
-# about 7 x 128K. Under CC the GPU cannot read enclave memory directly: the bespoke CC backend
-# (vllm/v1/hisparse/cc_backend.py) gathers the rows on the CPU and copies them through a fixed 20 GiB ring of pinned
-# chunks (VLLM_HISPARSE_CC_RING_GB), so pinned memory never grows with load.
-# The arguments are the ones checked inside a GPU enclave of the production size (184 GiB, 32 vCPUs) on 6 Dec 2026:
-# worst-case mixed load (20 users at once with new 250K conversations, no pauses, 1,024-token answers, images):
-# 100/100 long messages finished, 0 preemptions, 52/54 returns reused the saved conversation, enclave memory peak
-# 168.7 of 179.9 GiB, GPU peak 89.8 of 97.9 GiB.
-# The PLE table (about 38 GiB) stays in vLLM's default CPU offload. In an enclave the GPU cannot read host memory
-# directly, so vLLM copies the rows it needs from enclave memory to the GPU each step ("staging the CPU-offloaded PLE
-# rows from host RAM"): the table never leaves enclave memory.
+# Weights and conversation memory as the model's makers ship and recommend them: NVFP4 weights; NVFP4 KV cache for
+# the full-attention layers and FP8 for the sliding-window layers (nvfp4_swa_fp8). Speculative decoding with the
+# makers' own drafter (Muse-Glimmer-1.5-30B-NVFP4-assistant, DFlash), on its own measured disk at /m/draft: up to 15
+# draft tokens, 5 at every batch size the replica runs, drafter KV in NVFP4. Images and video stay on.
+# Attention kernels (Dec 2026; source in image/kernels, the vLLM plugin that routes to them in image/plugins, both on
+# the software disk at /usr/local/lib/vpc-kernels and in the Python packages). The plugin (mg_kern) sends the
+# full-attention layers' calls inside the kernels' contract to them and everything else (the sliding-window layers,
+# the drafter) to vLLM's own kernels:
+#   decode   muse_decode_a13.py: reads the 4-bit pages as stored, 16-bit query, no 8-bit step (within the stock
+#            kernel's own error); one split pass over all users' pages + a fixed-order merge, CUDA-graph safe
+#   prompt   muse_prefill_q5.py: the two multiplies in 8-bit on the tensor cores; the stored cache is untouched.
+#            In-model check against stock at 190K: perplexity -0.05% (+-0.14), retrieval and media scores unchanged
+# Measured at a full house (51 users x 190K, 5 drafts, one card): decode step 131.0 -> 103.3 ms (-21%), first token
+# -26%, the KV cache unchanged.
+# Structured outputs: the plugin mg_schema starts a request's grammar at the answer channel (vLLM issues 52594 and
+# 75779: without it a JSON schema is silently ignored for this model).
+# 512K context per user; the number of users at once (--max-num-seqs) is the largest whose full 512K fits in the KV
+# cache. Prompt chunks of 2,048 tokens: 4,096 costs one user and 8,192 three. Captured graphs stop at 192 tokens (31
+# users x 6 = 186), which frees 0.6 GiB for the cache.
 # Fleet requirements:
 #   (a) cache_salt: vLLM puts it in the hash of a conversation's first block, and every later block chains from it,
-#       so the prefix cache is keyed per salt (vllm/v1/core/kv_cache_utils.py); the HiSparse pool holds the same
-#       blocks under the same hashes
-#   (b) conversation memory stays in the GPU and in enclave memory (the HiSparse pool); never on a disk or the host
+#       so the prefix cache is keyed per salt (vllm/v1/core/kv_cache_utils.py)
+#   (b) conversation memory stays in the GPU; never on a disk or the host (no KV offload or connector)
 #   (c) no request/prompt logging (vLLM default; never pass --enable-log-requests), uvicorn access log off,
 #       VLLM_NO_USAGE_STATS=1, DO_NOT_TRACK=1, HF_HUB_OFFLINE=1
-#   (d) in an enclave the model is the measured disk; elsewhere set MODEL (and MODEL_REV for a Hugging Face repository)
-# Usage: MODEL=<dir or repo> serve.sh
-# Overrides: GPU, PORT, HOST, NAMES, MODEL, MODEL_REV
+#   (d) in an enclave the model and the drafter are the measured disks; elsewhere set MODEL and DRAFT (and MODEL_REV
+#       for a Hugging Face repository)
+# Usage: MODEL=<dir or repo> DRAFT=<dir or repo> serve.sh
+# Overrides: GPU, PORT, HOST, NAMES, MODEL, MODEL_REV, DRAFT
 set -euo pipefail
 MODEL=${MODEL:?set MODEL to the model (a directory or Hugging Face repository)}
+DRAFT=${DRAFT:?set DRAFT to the drafter (a directory or Hugging Face repository)}
 MODEL_REV=${MODEL_REV:-}
 REV=(); [ -n "$MODEL_REV" ] && REV=(--revision "$MODEL_REV")
-NAMES=${NAMES:-qwen4-35b-a3b qwen/qwen4-35b-a3b Qwen/Qwen4-35B-A3B}   # first = name reported by /v1/models; others accepted as aliases
+NAMES=${NAMES:-muse-glimmer-1.5 meta-models/Muse-Glimmer-1.5-30B meta-models/muse-glimmer-1.5-30b}   # first = name reported by /v1/models; others accepted as aliases
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8000}
-export CUDA_VISIBLE_DEVICES=${GPU:-0} HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 VLLM_HISPARSE_CC_RING_GB=20
+SEATS=31
+export CUDA_VISIBLE_DEVICES=${GPU:-0} HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
 K=/usr/local/lib/vpc-kernels
-export VLLM_TUNED_CONFIG_FOLDER=$K/moe-configs \
-  MOE_CANDIDATE=$K/moe_prefill_k14a.py MOE_CANDIDATE_MIN_N=65 MOE_CANDIDATE_MAX_N=8192 \
-  QSA_CANDIDATE=$K/qsa_prefill_b20p.py QSA_FULL_KV=1 \
-  HC_CANDIDATE=$K/hc_boundary_h10.py GDN_CONV=1
-HS='{"kv_connector":"HiSparseConnector","kv_role":"kv_both","kv_connector_extra_config":{"host_pool_gib":101}}'
+export MG_KERN_DECODE=$K/muse_decode_a13.py MG_KERN_PREFILL=$K/muse_prefill_q5.py
+SPEC="{\"method\":\"dflash\",\"model\":\"$DRAFT\",\"num_speculative_tokens\":15,\"kv_cache_dtype\":\"nvfp4\",\"num_speculative_tokens_per_batch_size\":[[1,64,5]]}"
 exec vllm serve "$MODEL" ${REV[@]+"${REV[@]}"} --served-model-name $NAMES \
   --host "$HOST" --port "$PORT" --disable-uvicorn-access-log \
-  --trust-remote-code \
-  --max-model-len 262144 --max-num-seqs 20 --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.855 --kv-cache-dtype bfloat16 --max-cudagraph-capture-size 64 \
-  --moe-backend triton \
-  --kv-transfer-config "$HS" --attention-config '{"hisparse_config":{"device_buffer_size":4352}}' \
+  --max-model-len 524288 --max-num-seqs $SEATS --max-num-batched-tokens 2048 \
+  --max-cudagraph-capture-size 192 \
+  --gpu-memory-utilization 0.99 --kv-cache-dtype nvfp4_swa_fp8 \
+  --speculative-config "$SPEC" \
   --mm-processor-cache-gb 0.5 \
   --enable-prefix-caching --enable-prompt-tokens-details \
-  --reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4 \
+  --reasoning-parser muse_glimmer --enable-auto-tool-choice --tool-call-parser muse_glimmer \
   "$@"

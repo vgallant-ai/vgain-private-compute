@@ -10,7 +10,7 @@ import (
 func TestAPICORS(t *testing.T) {
 	s := &server{}
 	h := s.routes()
-	for _, path := range []string{"/v1/chat/completions", "/v1/models", "/v1/models/qwen4-35b-a3b"} {
+	for _, path := range []string{"/v1/chat/completions", "/v1/models", "/v1/models/muse-glimmer-1.5"} {
 		r := httptest.NewRequest("OPTIONS", path, nil)
 		r.Header.Set("Origin", "https://app.example")
 		r.Header.Set("Access-Control-Request-Method", "POST")

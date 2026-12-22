@@ -83,7 +83,7 @@ Releases from `vpc-2026.12.05-1` on are built on the vLLM project's own publishe
 `image/build-release.sh` names the vLLM image by digest (`BASE`). The release has two parts:
 
 - **The image.** The vLLM image with `/usr/local` emptied, two Ubuntu packages and `/opt/vpc` added, flattened into one layer with the vLLM image's configuration (plus `PYTHONDONTWRITEBYTECODE=1` and our entrypoint).
-- **The software disk.** The vLLM image's `/usr/local` with the reviewed patch `image/vllm-hisparse-cc.patch` applied and the two files it uses, `image/hisparse/cc_backend.py` and `image/hisparse/cc_graph.py`. From `vpc-2026.12.13-2` it also carries the prompt-step kernels in `image/kernels/` (installed at `/usr/local/lib/vpc-kernels`, with the tuned MoE tile table) and the four vLLM plugins in `image/plugins/` that route to them. Releases `vpc-2026.12.06-1` and `vpc-2026.12.07-1` applied a second patch, `image/vllm-cc-fixes.patch`, which vLLM has since fixed upstream. `image/build-software.sh` builds it as an uncompressed EROFS image with a dm-verity hash tree after the data. The policy measures its root hash and hash offset (`VPC_SW_ROOTHASH`, `VPC_SW_HASHOFFSET`), and the signed manifest names them under `software_disk`.
+- **The software disk.** From `vpc-2026.12.21-1` (Muse Glimmer 1.5): the vLLM image's `/usr/local`, unpatched, plus the two attention kernels in `image/kernels/` (installed at `/usr/local/lib/vpc-kernels`) and two vLLM plugins in `image/plugins/`: `mg_kern` routes to the kernels, and `mg_schema` makes a requested JSON schema apply to the model's answer (vLLM issues 52594 and 75779). Releases `vpc-2026.12.06-1` to `vpc-2026.12.19-1` (Qwen) applied the reviewed patch `image/vllm-hisparse-cc.patch` with the two files it used, and from `vpc-2026.12.13-2` four plugins and their kernels; those files are in the repository's history at those releases' commits. Releases `vpc-2026.12.06-1` and `vpc-2026.12.07-1` applied a second patch, `image/vllm-cc-fixes.patch`, which vLLM has since fixed upstream. `image/build-software.sh` builds it as an uncompressed EROFS image with a dm-verity hash tree after the data. The policy measures its root hash and hash offset (`VPC_SW_ROOTHASH`, `VPC_SW_HASHOFFSET`), and the signed manifest names them under `software_disk`.
 
 **The image, file by file.** Export both images and compare every file by type, mode, owner, size, content and link target:
 
@@ -116,7 +116,7 @@ grep -A1 -E 'VPC_SW_(ROOTHASH|HASHOFFSET)' deploy/out/$REL-slots-prod/slots.yaml
 
 The root hash and hash offset equal the ones the policy measures (and the manifest's `software_disk`). The root hash covers every byte of the disk, so the disk the enclave mounts is the one you built.
 
-**The disk's Python packages** equal the vLLM image's, file for file, except the patched files. `record_check.py` checks every file against the hashes in its package's `RECORD`. Run it in the vLLM image and in ours with the rebuilt disk mounted:
+**The disk's Python packages** equal the vLLM image's, file for file, except the added (and, up to `vpc-2026.12.19-1`, patched) files. `record_check.py` checks every file against the hashes in its package's `RECORD`. Run it in the vLLM image and in ours with the rebuilt disk mounted:
 
 ```sh
 SP=/usr/local/lib/python3.14/dist-packages
@@ -124,7 +124,16 @@ chk() { docker run --rm --network none --entrypoint python3 -v "$PWD/image/recor
 diff <(chk "$BASE") <(chk -v /tmp/sw/usr-local:/usr/local:ro "$IMG")
 ```
 
-It prints a `MOD` line for each file the patch changes, an `EXTRA` line for each file the release adds, and a `NORECORD` line for each plugin's package metadata (the plugins are source in this repository, not wheels, so they have no `RECORD`). From `vpc-2026.12.13-2`:
+It prints a `MOD` line for each file the patch changes, an `EXTRA` line for each file the release adds, and a `NORECORD` line for each plugin's package metadata (the plugins are source in this repository, not wheels, so they have no `RECORD`). From `vpc-2026.12.21-1` there is no patch, so no `MOD` line:
+
+```
+> EXTRA mg_kern/__init__.py
+> EXTRA mg_schema/__init__.py
+> NORECORD mg_kern-0.1.0.dist-info
+> NORECORD mg_schema-0.1.0.dist-info
+```
+
+From `vpc-2026.12.13-2` to `vpc-2026.12.19-1`:
 
 ```
 > EXTRA gdn_conv/__init__.py
@@ -153,7 +162,7 @@ The kernels in `/usr/local/lib/vpc-kernels` sit outside any Python package. The 
 diff -r ../src/image/kernels /tmp/sw/usr-local/lib/vpc-kernels && echo same
 ```
 
-`build-software.sh` makes those files by applying the patches to the vLLM image's files and copying the rest from `image/`, so the matching root hash already shows they are the vLLM files plus the patches and the repository's own files. The patched files have no bytecode on the disk; the replica compiles them in memory at start.
+`build-software.sh` copies the vLLM image's `/usr/local` and adds the repository's own files from `image/` (up to `vpc-2026.12.19-1` it also applied the patch), so the matching root hash already shows they are the vLLM files plus the repository's own files. The added files have no bytecode on the disk; the replica compiles them in memory at start.
 
 **Bytecode.** Compile each source again with the image's own interpreter and compare with its `.pyc`:
 

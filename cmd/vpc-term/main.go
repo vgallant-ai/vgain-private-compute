@@ -2,7 +2,7 @@
 //
 // One per GPU enclave. It holds the TLS key in enclave memory, answers
 // attestation bound to that key, checks customer keys against the signed key
-// list, runs the 256K context limit and the GPU waiting line, passes requests
+// list, runs the 512K context limit and the GPU waiting line, passes requests
 // home when they land on the other GPU, and forwards to vLLM on 127.0.0.1.
 // It also serves the New Key and Playground pages, and supervises vLLM as a
 // child process so the container has one entry point.
@@ -65,9 +65,12 @@ const keylistSkew = 2 * time.Minute
 const (
 	keylistKey  = "vpc:keylist"
 	usageStream = "vpc:usage"
-	publicModel = "qwen4-35b-a3b"
+	publicModel = "muse-glimmer-1.5"
+	// modelOwner is /v1/models owned_by: the organisation that publishes the
+	// weights (Muse Glimmer 1.5 is Meta's, Apache-2.0).
+	modelOwner = "meta"
 	// defaultEffort is the reasoning effort a request gets when it picks
-	// none (the model's own default is high).
+	// none (also the model's own default).
 	defaultEffort = "xhigh"
 )
 
@@ -272,10 +275,11 @@ func main() {
 		Line: line, Slot: cfg.Slot,
 		Report:       func(r proxy.Row) { s.report(r) },
 		PublicModel:  publicModel,
-		Aliases:      map[string]bool{"qwen/qwen4-35b-a3b": true, "Qwen/Qwen4-35B-A3B": true},
+		Aliases:      map[string]bool{"meta-models/Muse-Glimmer-1.5-30B": true, "meta-models/muse-glimmer-1.5-30b": true},
+		OwnedBy:      modelOwner,
 		ModelCreated: cfg.ModelCreated,
 		MaxBody:      32 << 20,
-		Budget:       262144, MaxOutput: 32768, QueueWait: 60 * time.Second, ImageTokens: 1500,
+		Budget:       524288, MaxOutput: 65536, QueueWait: 60 * time.Second, ImageTokens: 4096,
 		Effort:  proxy.EffortLevel(defaultEffort),
 		GPUWait: 5 * time.Minute, HopGPUWait: 60 * time.Second,
 		Log: log,

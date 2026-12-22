@@ -79,16 +79,17 @@ type Proxy struct {
 	Slot         string
 	PublicModel  string
 	Aliases      map[string]bool
+	OwnedBy      string // /v1/models owned_by: the weights' publisher
 	ModelCreated int64
 	MaxBody      int64
-	Budget       int           // live-context budget per subscription (262144)
-	MaxOutput    int           // answer cap (32768)
+	Budget       int           // live-context budget per subscription (524288)
+	MaxOutput    int           // answer cap (65536)
 	QueueWait    time.Duration // how long a request waits for room in its subscription's budget (60 s)
 	GPUWait      time.Duration // how long a request waits in the GPU line, counted from arrival (5 min)
 	HopGPUWait   time.Duration // the same for a request a peer passed on (60 s): the peer then serves it with the time left
 	ImageTokens  int           // prompt estimate per image until the engine reports
 	// Effort is the reasoning effort a request gets when it chooses none
-	// (xhigh, high, low or off); "" passes only the thinking switch.
+	// (xhigh, high, medium or low); "" passes only the thinking switch.
 	Effort string
 	Log    *slog.Logger
 	// Receipts signs an AIR receipt for every completed answer; nil = none.
@@ -161,7 +162,7 @@ func (p *Proxy) Model(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) model() map[string]any {
-	return map[string]any{"id": p.PublicModel, "object": "model", "created": p.ModelCreated, "owned_by": "qwen"}
+	return map[string]any{"id": p.PublicModel, "object": "model", "created": p.ModelCreated, "owned_by": p.OwnedBy}
 }
 
 // ChatCompletions serves POST /v1/chat/completions for an authenticated

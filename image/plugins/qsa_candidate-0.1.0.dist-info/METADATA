@@ -1,4 +1,0 @@
-Metadata-Version: 2.1
-Name: qsa_candidate
-Version: 0.1.0
-Summary: Route the vLLM QSA prompt-chunk call (staged HiSparse prefill) to another implementation
