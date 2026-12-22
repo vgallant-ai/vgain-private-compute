@@ -1,0 +1,15 @@
+{
+ "release": "vpcb-2026.12.21-1",
+ "kind": "broker",
+ "deploy": "deploy/out/vpcb-2026.12.21-1-broker-prod",
+ "source_commit": "655adf8cfed68bf05a32646d06dd8a34cc92555a",
+ "td": {
+  "mr_td": "382d7bb61e152a5cc6eb22922a4dc9d33025211e24ec199fe38d6233c39cd86bf633e3c4f6e62393cf7ce6da91069ca0",
+  "mr_config_id": "f31b4ad1d9ed5675dc51e41520cd1a9f956c294a85c4df2c0fd33165c7a56026197e276ced33c55904294a99c5dc4cf3",
+  "rtmr_0": "4f60e53f5648f254f29d533ce3c4d57ea1a3ae13082466e560b793d6231744a6c1f2b5ee4c1016c52f4ab1ebe611a7c9",
+  "rtmr_1": "cbfbcb1e03f2d7d7c7ce3029bf1d6bdd3490652ec33d4ee61f0986255e6ee28184b47ecec29c6036167b601362746948",
+  "rtmr_2": "2b568053c5e76702695e8dc576bba6fb1e81282e3b0f210287c826af1acaf5368e8090834ed92c2c51cf0b70d665133d",
+  "td_attributes": "0000001000000000",
+  "source": "from its dry run (22 Dec 2026), before deployment: MRCONFIGID is the SHA-384 of the committed initdata; the same image and TD size as release vpcb-2026.12.19-1, so MRTD and RTMR0-2 are those read from the quotes of vpcb-2026.12.15-3, which has that TD size"
+ }
+}

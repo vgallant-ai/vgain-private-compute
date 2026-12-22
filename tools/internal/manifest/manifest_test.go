@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	replicaRel = "vpc-2026.12.15-1"
-	nextRel    = "vpc-2026.12.19-1" // recorded with brokerRel before it is deployed
-	brokerRel  = "vpcb-2026.12.19-1"
+	replicaRel = "vpc-2026.12.19-1"
+	nextRel    = "vpc-2026.12.21-1" // recorded with brokerRel before it is deployed
+	brokerRel  = "vpcb-2026.12.21-1"
 	trusteeRel = "vpct-2026.12.03-4"
 )
 
@@ -95,16 +95,22 @@ func TestCommittedReleases(t *testing.T) {
 	}
 
 	// From vpc-2026.12.06-1 the software is on its own dm-verity disk, which
-	// the manifest names with the base image it is built from. vpc-2026.12.19-1
-	// changes only the enclave programs in the image, so it names the same base
-	// and the same disk as vpc-2026.12.15-1.
+	// the manifest names with the base image it is built from. vpc-2026.12.21-1
+	// serves another model from another vLLM image, so it names another base
+	// and another disk than vpc-2026.12.19-1, and a second model disk for the
+	// drafter.
 	np, _ := predicate(t, o, readRel(t, repo, nextRel))
 	if sw := np.Software; sw == nil || len(sw.VerityRoot) != 64 || sw.HashOffset%4096 != 0 ||
-		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") || *sw != *p.Software {
+		!strings.HasPrefix(sw.BaseImage, "docker.io/vllm/vllm-openai@sha256:") || sw.VerityRoot == p.Software.VerityRoot || sw.BaseImage == p.Software.BaseImage {
 		t.Fatalf("software disk %+v", np.Software)
 	}
-	if len(np.ModelDisks) != 1 || np.ModelDisks[0].Role != "main" {
+	if len(np.ModelDisks) != 2 || np.ModelDisks[0].Role != "draft" || np.ModelDisks[1].Role != "main" {
 		t.Fatalf("model disks %+v", np.ModelDisks)
+	}
+	for _, d := range np.ModelDisks {
+		if d.Repo == "" || len(d.Commit) != 40 {
+			t.Fatalf("model disk %s names no source: %+v", d.Role, d)
+		}
 	}
 
 	bro := readRel(t, repo, brokerRel)

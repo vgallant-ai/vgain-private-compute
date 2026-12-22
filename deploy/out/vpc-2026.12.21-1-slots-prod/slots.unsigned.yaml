@@ -1,0 +1,206 @@
+{
+ "apiVersion": "apps/v1",
+ "kind": "StatefulSet",
+ "metadata": {
+  "name": "vpc-slot",
+  "namespace": "vpc"
+ },
+ "spec": {
+  "serviceName": "vpc-slot",
+  "replicas": 2,
+  "podManagementPolicy": "Parallel",
+  "selector": {
+   "matchLabels": {
+    "app": "vpc-slot"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "vpc-slot"
+    },
+    "annotations": {
+     "io.katacontainers.config.hypervisor.default_memory": "2048",
+     "io.katacontainers.config.hypervisor.default_vcpus": "32",
+     "io.katacontainers.config.hypervisor.kernel_params": "agent.guest_components_rest_api=attestation"
+    }
+   },
+   "spec": {
+    "runtimeClassName": "kata-qemu-nvidia-gpu-tdx",
+    "nodeSelector": {
+     "intel.feature.node.kubernetes.io/tdx": "true",
+     "katacontainers.io/kata-runtime": "true",
+     "nvidia.com/cc.ready.state": "true"
+    },
+    "terminationGracePeriodSeconds": 30,
+    "containers": [
+     {
+      "name": "replica",
+      "image": "ghcr.io/vgallant-ai/vpc-replica@sha256:e066ee49da8e93192d7751dd43ef00d80923c3ed930918d162ddaeb8b367e9fd",
+      "securityContext": {
+       "privileged": true
+      },
+      "env": [
+       {
+        "name": "VPC_KEYLIST_PUB",
+        "value": "RbruA5wF3RnQ42cHRgtyi0ZE6iW1PfBnDjgINXRSQaE="
+       },
+       {
+        "name": "VPC_RELEASE",
+        "value": "vpc-2026.12.21-1"
+       },
+       {
+        "name": "VPC_DOMAIN",
+        "value": "api.private.vgallant.ai"
+       },
+       {
+        "name": "VPC_SLOTS",
+        "value": "r00,r01"
+       },
+       {
+        "name": "VPC_VALKEY",
+        "value": "valkey.vpc.svc.cluster.local:6379"
+       },
+       {
+        "name": "VPC_VALKEY_PASSWORD_FILE",
+        "value": "/run/vpc/valkey/password"
+       },
+       {
+        "name": "VPC_MODEL_VERSION",
+        "value": "meta-models/Muse-Glimmer-1.5-30B-NVFP4@10be8b0abc62ea899ac715f7d9ad29517b203604"
+       },
+       {
+        "name": "VPC_SECURITY_MODE",
+        "value": "production"
+       },
+       {
+        "name": "VPC_MAX_RUNNING",
+        "value": "31"
+       },
+       {
+        "name": "VPC_SW_ROOTHASH",
+        "value": "1e2eb10377a85da5bdd27b0fc9af2dcba0397c120b762f97a2bea7e62daecd05"
+       },
+       {
+        "name": "VPC_SW_HASHOFFSET",
+        "value": "23775059968"
+       },
+       {
+        "name": "VPC_MAIN_ROOTHASH",
+        "value": "a3537a1b81e26fbecd5d299fb1b43fba164fa948beeadec465081793371207dc"
+       },
+       {
+        "name": "VPC_MAIN_HASHOFFSET",
+        "value": "17430159360"
+       },
+       {
+        "name": "VPC_DRAFT_ROOTHASH",
+        "value": "2f9f122b59814e293aec2386167deeb46143bb62ed6239079253446a77ac93ed"
+       },
+       {
+        "name": "VPC_DRAFT_HASHOFFSET",
+        "value": "1870278656"
+       },
+       {
+        "name": "VPC_POD_NAME",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "metadata.name"
+         }
+        }
+       },
+       {
+        "name": "VPC_POD_IP",
+        "valueFrom": {
+         "fieldRef": {
+          "fieldPath": "status.podIP"
+         }
+        }
+       }
+      ],
+      "ports": [
+       {
+        "name": "https",
+        "containerPort": 8443
+       }
+      ],
+      "volumeDevices": [
+       {
+        "name": "sw",
+        "devicePath": "/dev/vpc-sw"
+       },
+       {
+        "name": "main",
+        "devicePath": "/dev/vpc-main"
+       },
+       {
+        "name": "draft",
+        "devicePath": "/dev/vpc-draft"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "name": "valkey-auth",
+        "mountPath": "/run/vpc/valkey",
+        "readOnly": true
+       }
+      ],
+      "readinessProbe": {
+       "httpGet": {
+        "scheme": "HTTPS",
+        "path": "/healthz",
+        "port": 8443
+       },
+       "periodSeconds": 10,
+       "failureThreshold": 3
+      },
+      "resources": {
+       "limits": {
+        "cpu": "32",
+        "memory": "182Gi",
+        "nvidia.com/pgpu": "1"
+       },
+       "requests": {
+        "cpu": "4",
+        "memory": "182Gi",
+        "nvidia.com/pgpu": "1"
+       }
+      }
+     }
+    ],
+    "volumes": [
+     {
+      "name": "sw",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-sw-20261221-1"
+      }
+     },
+     {
+      "name": "main",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-mgmain"
+      }
+     },
+     {
+      "name": "draft",
+      "persistentVolumeClaim": {
+       "claimName": "vpc-mgdraft"
+      }
+     },
+     {
+      "name": "valkey-auth",
+      "secret": {
+       "secretName": "valkey-auth",
+       "items": [
+        {
+         "key": "password",
+         "path": "password"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}
