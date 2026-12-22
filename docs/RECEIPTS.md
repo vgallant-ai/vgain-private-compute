@@ -122,8 +122,10 @@ data: [DONE]
 ```
 
 `response_hash` covers every byte of the stream before the `: air-receipt`
-line. SSE clients ignore comment lines, so existing code keeps working. To
-check the receipt, save the raw stream:
+line. SSE clients ignore comment lines, so existing code keeps working. A
+stream that waits more than 15 seconds for the model also carries
+`: keep-alive` comment lines, which keep the connection open and are covered
+like every other byte. To check the receipt, save the raw stream:
 
 ```bash
 printf '%s' '{"model":"muse-glimmer-1.5","stream":true,"messages":[{"role":"user","content":"Hello"}]}' > request.json

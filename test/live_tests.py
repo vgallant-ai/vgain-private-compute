@@ -22,6 +22,7 @@ Tests:
            expired and foreign-signed lists are refused
   salt     a client cache_salt is ignored (salt is per key)
   context  over 512K live context waits, then 429 with Retry-After
+  keepalive  a stream silent for 15 s carries SSE comment lines
   effort   no setting = xhigh (thinks); the model always reasons, so none, "off" and
            enable_thinking false are taken as low and answer (plain + streamed);
            low thinks; unknown levels and conflicting settings are refused with 400
@@ -365,6 +366,25 @@ def main():
                  f"HTTP {code}, {text.strip()[:120]!r} {err}")
         except Exception as e:
             step("features: structured JSON", False, repr(e))
+
+    # keep-alive: a long prompt leaves the stream silent for more than 15 s
+    if "keepalive" not in skip:
+        try:
+            body = {"model": MODEL, "stream": True, "max_tokens": 16, "temperature": 0, "reasoning_effort": "low",
+                    "messages": [{"role": "user", "content": f"[{run}-ka] " + "lorem ipsum dolor sit amet " * 35000}]}  # ~210K tokens
+            t0, first_data, marks, ended = time.time(), None, 0, False
+            with client(slots[first], 600) as c, c.stream("POST", "/v1/chat/completions", json=body,
+                                                          headers={"Authorization": f"Bearer {A}"}) as r:
+                for ln in r.iter_lines():
+                    if ln == ": keep-alive":
+                        marks += 1
+                    elif ln.startswith("data: {") and first_data is None:
+                        first_data = time.time() - t0
+                    ended = ended or ln == "data: [DONE]"
+            step("keepalive: comment lines while a long prompt is read", r.status_code == 200 and marks >= 1 and ended,
+                 f"HTTP {r.status_code}, {marks} lines, first chunk after {first_data or 0:.0f} s, ended {ended}")
+        except Exception as e:
+            step("keepalive: comment lines while a long prompt is read", False, repr(e))
 
     # cors: browser clients (any origin, never credentials)
     if "cors" not in skip:

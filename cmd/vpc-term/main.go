@@ -281,7 +281,7 @@ func main() {
 		MaxBody:      32 << 20,
 		Budget:       524288, MaxOutput: 65536, QueueWait: 60 * time.Second, ImageTokens: 4096,
 		Effort:  proxy.EffortLevel(defaultEffort),
-		GPUWait: 5 * time.Minute, HopGPUWait: 60 * time.Second,
+		GPUWait: 5 * time.Minute, HopGPUWait: 60 * time.Second, KeepAlive: 15 * time.Second,
 		Log: log,
 	}
 	s.table = &home.Table{RDB: rdb, Self: cfg.Slot, Addr: net.JoinHostPort(cfg.PodIP, portOf(cfg.Listen)),

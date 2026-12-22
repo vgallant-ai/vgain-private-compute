@@ -22,6 +22,13 @@
 # 512K context per user; the number of users at once (--max-num-seqs) is the largest whose full 512K fits in the KV
 # cache. Prompt chunks of 2,048 tokens: 4,096 costs one user and 8,192 three. Captured graphs stop at 192 tokens (31
 # users x 6 = 186), which frees 0.6 GiB for the cache.
+# Order of the waiting line: a request whose conversation is still in the KV cache goes before one that must be read
+# from the start (--cache-aware-admission-window, over the whole line; threshold 0 because usage counts only running
+# requests, so the default 0.5 would never engage here). Measured with 31 users x 480K, all busy: first token of a
+# returning user 847 -> 30 s (median), 2,338 -> 80 s (worst). New prompts are still read in order of arrival, about
+# 79 s each; the longest wait for one went from 2,468 to 2,521 s. A prompt being read is never overtaken.
+# The engine keeps an idle connection for 120 s, longer than the enclave's proxy does (90 s): with vLLM's 5 s a request
+# could reuse a connection in the moment the engine closes it.
 # Fleet requirements:
 #   (a) cache_salt: vLLM puts it in the hash of a conversation's first block, and every later block chains from it,
 #       so the prefix cache is keyed per salt (vllm/v1/core/kv_cache_utils.py)
@@ -41,13 +48,14 @@ NAMES=${NAMES:-muse-glimmer-1.5 meta-models/Muse-Glimmer-1.5-30B meta-models/mus
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8000}
 SEATS=31
-export CUDA_VISIBLE_DEVICES=${GPU:-0} HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+export CUDA_VISIBLE_DEVICES=${GPU:-0} HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 VLLM_HTTP_TIMEOUT_KEEP_ALIVE=120
 K=/usr/local/lib/vpc-kernels
 export MG_KERN_DECODE=$K/muse_decode_a13.py MG_KERN_PREFILL=$K/muse_prefill_q5.py
 SPEC="{\"method\":\"dflash\",\"model\":\"$DRAFT\",\"num_speculative_tokens\":15,\"kv_cache_dtype\":\"nvfp4\",\"num_speculative_tokens_per_batch_size\":[[1,64,5]]}"
 exec vllm serve "$MODEL" ${REV[@]+"${REV[@]}"} --served-model-name $NAMES \
   --host "$HOST" --port "$PORT" --disable-uvicorn-access-log \
   --max-model-len 524288 --max-num-seqs $SEATS --max-num-batched-tokens 2048 \
+  --cache-aware-admission-window 32 --cache-aware-admission-threshold 0 \
   --max-cudagraph-capture-size 192 \
   --gpu-memory-utilization 0.99 --kv-cache-dtype nvfp4_swa_fp8 \
   --speculative-config "$SPEC" \

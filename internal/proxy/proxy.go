@@ -88,6 +88,12 @@ type Proxy struct {
 	GPUWait      time.Duration // how long a request waits in the GPU line, counted from arrival (5 min)
 	HopGPUWait   time.Duration // the same for a request a peer passed on (60 s): the peer then serves it with the time left
 	ImageTokens  int           // prompt estimate per image until the engine reports
+	// KeepAlive is how long a stream may stay silent, once the engine has
+	// taken the request, before the enclave sends an SSE comment line, so that
+	// clients and proxies with idle timeouts keep the connection; 0 = never.
+	// Nothing is sent during QueueWait and GPUWait (the status is still open),
+	// nor for an answer that is not streamed.
+	KeepAlive time.Duration
 	// Effort is the reasoning effort a request gets when it chooses none
 	// (xhigh, high, medium or low); "" passes only the thinking switch.
 	Effort string
@@ -382,6 +388,8 @@ func (t *tracker) observe(u *upstream.Usage) {
 	}
 }
 
+var errClientGone = errors.New("proxy: the client closed the stream")
+
 type chunkView struct {
 	Choices []json.RawMessage `json:"choices"`
 	Usage   *upstream.Usage   `json:"usage"`
@@ -397,8 +405,9 @@ type chunkView struct {
 // single answer, whose body is the hashed bytes; for a stream, as the SSE
 // comment line ": air-receipt <base64url>" just before "data: [DONE]", over
 // every byte of the stream before that line. SSE clients skip comment lines.
-// Its ML-DSA-65 countersignature follows in AIR-Receipt-PQ or the line
-// ": air-receipt-pq <base64url>".
+// While the engine is silent the stream carries ": keep-alive" lines, which
+// the receipt covers like any other byte. Its ML-DSA-65 countersignature
+// follows in AIR-Receipt-PQ or the line ": air-receipt-pq <base64url>".
 //
 // With "AIR-Attestation: include" the answer also carries the attestation
 // document (the same bytes as GET /v1/air/attestation), inside what
@@ -447,13 +456,45 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, n *normalized, r
 		}
 		return usage
 	}
+	// next returns the engine's next chunk; while a stream waits for it, a
+	// comment line goes out every KeepAlive. A write error means the client left.
+	type result struct {
+		chunk []byte
+		err   error
+	}
+	next := s.Next
+	if n.stream && p.KeepAlive > 0 {
+		tick := time.NewTicker(p.KeepAlive)
+		defer tick.Stop()
+		next = func() ([]byte, error) {
+			got := make(chan result, 1) // buffered: the read ends on its own after an early return
+			go func() {
+				chunk, err := s.Next()
+				got <- result{chunk, err}
+			}()
+			tick.Reset(p.KeepAlive)
+			for {
+				select {
+				case g := <-got:
+					return g.chunk, g.err
+				case <-tick.C:
+					if err := write([]byte(": keep-alive\n\n")); err != nil {
+						return nil, errClientGone
+					}
+					if err := rc.Flush(); err != nil {
+						return nil, errClientGone
+					}
+				}
+			}
+		}
+	}
 	for {
-		chunk, err := s.Next()
+		chunk, err := next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			if r.Context().Err() != nil {
+			if errors.Is(err, errClientGone) || r.Context().Err() != nil {
 				row.Status, row.Reason = 499, "client_closed"
 				return usage
 			}
